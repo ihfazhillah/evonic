@@ -778,6 +778,10 @@ class LLMClient:
             messages=messages,
             response_text=response_text,
         )
+        from backend.prompt_cache_diag import observe as _observe_cache
+        _observe_cache(self.provider or self._codex_provider_id, self.model,
+                       {"messages": messages, "tools": tools},
+                       prompt_tokens=prompt_tokens, cached_tokens=cached_tokens)
 
         return {
             "response": result["response"],
@@ -1599,6 +1603,10 @@ class LLMClient:
                     messages=messages,
                     response_text=response_text,
                 )
+                from backend.prompt_cache_diag import observe as _observe_cache
+                _observe_cache(self.provider, self._cached_model_name or self.model, payload,
+                               prompt_tokens=prompt_tokens, cached_tokens=cached_tokens,
+                               cache_write_tokens=prompt_details.get("cache_write_tokens", 0) or 0)
 
                 return {
                     "response": result,
