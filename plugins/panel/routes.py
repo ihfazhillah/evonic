@@ -441,7 +441,8 @@ def _render_panel_html(agent_id: str, agent: dict, actions: list) -> str:
   .pnl-wrap { display:grid; grid-template-columns:minmax(240px,320px) 1fr; gap:1rem; padding:1rem; align-items:start; }
   .pnl-left { display:flex; flex-direction:column; gap:.75rem; min-width:0; }
   .pnl-title { font-size:1.05rem; font-weight:700; margin:0; }
-  .pnl-title span { color:#818cf8; }
+  .pnl-title span { color:#4f46e5; }
+  .dark .pnl-title span { color:#a5b4fc; }
   .pnl-search-wrap { position:relative; }
   .pnl-search-wrap > svg { position:absolute; left:.625rem; top:50%; transform:translateY(-50%); width:1rem; height:1rem; color:#9ca3af; pointer-events:none; }
   .pnl-search { width:100%; box-sizing:border-box; padding:.5rem .75rem .5rem 2rem; border-radius:.5rem; border:1px solid #d1d5db; background:#fff; color:#111827; font-size:.8125rem; }
@@ -458,8 +459,8 @@ def _render_panel_html(agent_id: str, agent: dict, actions: list) -> str:
   .panel-btn .pnl-label { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .btn-script { background-color:#4f46e5; }
   .btn-script:hover { background-color:#4338ca; }
-  .btn-prompt { background-color:#059669; }
-  .btn-prompt:hover { background-color:#047857; }
+  .btn-prompt { background-color:#047857; }
+  .btn-prompt:hover { background-color:#065f46; }
   .btn-disabled { opacity:.5; cursor:not-allowed; }
   .pnl-hidden { display:none !important; }
   .pnl-empty { color:#6b7280; font-size:.8125rem; padding:1rem; text-align:center; border:1px dashed #d1d5db; border-radius:.5rem; }
@@ -473,8 +474,8 @@ def _render_panel_html(agent_id: str, agent: dict, actions: list) -> str:
   .pnl-term-title { color:#94a3b8; font-size:.72rem; font-weight:700; text-transform:uppercase; letter-spacing:.06em; }
   .pnl-badge { font-size:.68rem; padding:.125rem .5rem; border-radius:9999px; font-weight:600; color:#fff; white-space:nowrap; }
   .pnl-badge.idle { background:#475569; }
-  .pnl-badge.running { background:#ca8a04; }
-  .pnl-badge.done { background:#059669; }
+  .pnl-badge.running { background:#a16207; }
+  .pnl-badge.done { background:#047857; }
   .pnl-badge.error { background:#dc2626; }
   .pnl-clear { font-size:.68rem; color:#94a3b8; background:transparent; border:1px solid #334155; border-radius:.375rem; padding:.2rem .5rem; cursor:pointer; white-space:nowrap; }
   .pnl-clear:hover { color:#e2e8f0; border-color:#475569; }
@@ -486,20 +487,29 @@ def _render_panel_html(agent_id: str, agent: dict, actions: list) -> str:
   .pnl-term-body { flex:1; overflow-y:auto; padding:.75rem 1rem; margin:0; font-family:'Fira Code','Cascadia Code','Consolas',Menlo,Monaco,monospace; font-size:12.5px; line-height:1.5; color:#e2e8f0; white-space:pre-wrap; word-break:break-word; }
   .pnl-cmd { color:#818cf8; font-weight:600; }
   .pnl-cmd-src { color:#a5b4fc; opacity:.85; }
-  .pnl-muted { color:#64748b; }
+  .pnl-muted { color:#94a3b8; }
   .pnl-ok { color:#34d399; }
   .pnl-err { color:#f87171; }
   .pnl-modal { position:fixed; inset:0; background:rgba(0,0,0,.6); display:flex; align-items:center; justify-content:center; z-index:50; padding:1rem; }
-  .pnl-modal-card { background:#1e293b; border:1px solid #334155; border-radius:.75rem; padding:1.25rem; width:100%; max-width:28rem; box-sizing:border-box; }
-  .pnl-modal-title { color:#f1f5f9; font-size:1rem; font-weight:600; margin:0 0 1rem; }
+  .pnl-modal-card { background:#fff; border:1px solid #e5e7eb; box-shadow:0 20px 40px rgba(15,23,42,.25); border-radius:.75rem; padding:1.25rem; width:100%; max-width:28rem; box-sizing:border-box; }
+  .pnl-modal-title { color:#111827; font-size:1rem; font-weight:600; margin:0 0 1rem; }
   .pnl-field { margin-bottom:.75rem; }
-  .pnl-field label { display:block; color:#94a3b8; font-size:.8125rem; margin-bottom:.25rem; }
-  .pnl-field input { width:100%; box-sizing:border-box; background:#0f172a; border:1px solid #334155; border-radius:.5rem; padding:.5rem .75rem; color:#f1f5f9; font-size:.8125rem; }
-  .pnl-field input:focus { outline:none; border-color:#6366f1; }
+  .pnl-field label { display:block; color:#4b5563; font-size:.8125rem; margin-bottom:.25rem; }
+  .pnl-field input { width:100%; box-sizing:border-box; background:#fff !important; border:1px solid #d1d5db !important; border-radius:.5rem; padding:.5rem .75rem; color:#111827 !important; font-size:.8125rem; }
+  .pnl-field input::placeholder, .pnl-search::placeholder { color:#6b7280 !important; opacity:1; }
+  .pnl-field input:focus { box-shadow:0 0 0 3px rgba(99,102,241,.15); }
+  .dark .pnl-modal-card { background:#1e293b; border-color:#334155; }
+  .dark .pnl-modal-title { color:#f1f5f9; }
+  .dark .pnl-field label { color:#cbd5e1; }
+  .dark .pnl-field input { background:#0f172a !important; border-color:#475569 !important; color:#f1f5f9 !important; }
+  .dark .pnl-field input::placeholder, .dark .pnl-search::placeholder { color:#94a3b8 !important; }
+  .pnl-field input:focus { outline:none; border-color:#6366f1 !important; }
   .pnl-modal-actions { display:flex; justify-content:flex-end; gap:.5rem; margin-top:.5rem; }
   .pnl-btn-sec, .pnl-btn-pri { padding:.5rem 1rem; border-radius:.5rem; font-size:.8125rem; font-weight:500; cursor:pointer; border:none; color:#fff; }
-  .pnl-btn-sec { background:#475569; }
-  .pnl-btn-sec:hover { background:#334155; }
+  .pnl-btn-sec { background:#e5e7eb; color:#1f2937; }
+  .dark .pnl-btn-sec { background:#475569; color:#fff; }
+  .pnl-btn-sec:hover { background:#d1d5db; }
+  .dark .pnl-btn-sec:hover { background:#334155; }
   .pnl-btn-pri { background:#4f46e5; }
   .pnl-btn-pri:hover { background:#4338ca; }
   /* ── Edit mode ─────────────────────────────────────────────────────────── */
