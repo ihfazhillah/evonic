@@ -2922,6 +2922,24 @@ class AgentRuntime:
         # prompt prefix cache for the whole history. Must run after
         # _apply_wrapper_prefix, which identifies the current user message by
         # position (last in the list).
+        # Keep the session's system prompt byte-stable for the prompt cache:
+        # later changes (KB files, memory keys, roster, SYSTEM.md edits) go out
+        # as an instructions-update note at the end instead of rewriting the
+        # start of the request. Runs after _apply_wrapper_prefix (position-based).
+        if messages and messages[0].get('role') == 'system' and isinstance(messages[0].get('content'), str):
+            try:
+                from backend.agent_runtime import frozen_prompt as _frozen_prompt
+                _sent_prompt, _prompt_note, _prompt_refreshed = _frozen_prompt.freeze(
+                    f"{agent_id}|{ctx.session_id}", messages[0]['content'])
+                messages[0] = {**messages[0], 'content': _sent_prompt}
+                if _prompt_note:
+                    messages.append({"role": "system", "content": _prompt_note})
+                if _prompt_refreshed or _prompt_note:
+                    _logger.info("frozen system prompt session=%s refreshed=%s update_chars=%d",
+                                 ctx.session_id, _prompt_refreshed, len(_prompt_note or ''))
+            except Exception:
+                _logger.exception("frozen system prompt failed — sending the current prompt")
+
         if BACKGROUND_JOBS_INJECTION_ENABLED:
             try:
                 from backend.agent_runtime.background_jobs import build_context_block

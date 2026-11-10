@@ -132,24 +132,6 @@ def test_older_blocks_stay_identical_when_history_grows():
     assert first.call_args.args[0] == second.call_args.args[0]
 
 
-def test_datetime_and_volatile_system_messages_leave_the_system_prompt():
-    from backend.agent_runtime.context import DATETIME_LINE_PREFIX
-
-    messages = [
-        {"role": "system", "content": f"Rules.\n\n{DATETIME_LINE_PREFIX}Monday, 2026-11-10, "
-                                      "09:15:02 (WIB/UTC+7)\n\nYour owner's name is: **ihf**"},
-        {"role": "system", "content": "## Agent State\nfocus: task 21"},
-        {"role": "user", "content": "earlier"},
-        {"role": "assistant", "content": "ok"},
-        {"role": "user", "content": "now"},
-    ]
-    _, run = _run({"result": "ok", "usage": {}}, messages=messages)
-    system = run.call_args.args[0][run.call_args.args[0].index("--system-prompt") + 1]
-    assert system == "Rules.\n\nYour owner's name is: **ihf**"
-    texts = [b["text"] for b in _blocks(run)]
-    assert texts[:3] == ["[user]\nearlier", "[assistant]\nok", "[user]\nnow"]
-    assert texts[3].startswith("[context]\nCurrent date/time: Monday, 2026-11-10, 09:15:02")
-    assert texts[3].endswith("## Agent State\nfocus: task 21")
 
 
 def test_done_false_without_tool_calls_is_retried_once():
@@ -264,32 +246,6 @@ def _turn(messages, result=None):
     return out["diagnostics"]["cache"]
 
 
-def test_cache_diagnosis_explains_each_kind_of_miss():
-    from backend.agent_runtime.context import DATETIME_LINE_PREFIX
-
-    def system(clock, kb="a.md"):
-        return {"role": "system", "content": f"Rules. KB: {kb}\n\n{DATETIME_LINE_PREFIX}{clock}"}
-
-    step = [{"role": "user", "content": "go"},
-            {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function",
-             "function": {"name": "get_weather", "arguments": "{}"}}]},
-            {"role": "tool", "tool_call_id": "c1", "content": "sunny"}]
-
-    assert _turn([system("09:00"), step[0]])["reasons"] == ["first_call"]
-    grown = _turn([system("09:00")] + step)
-    assert grown["reasons"] == [] and grown["reused_blocks"] == 2
-    next_turn = _turn([system("09:05")] + step + [{"role": "user", "content": "more"}])
-    # Context blocks stay where they were sent, so a new turn reuses the whole prefix.
-    assert next_turn["reasons"] == [] and next_turn["reused_blocks"] == 4
-    kb_changed = _turn([system("09:05", kb="a.md, b.md")] + step + [{"role": "user", "content": "more"}])
-    # The prompt is tiny, so the KB change is a large share of it: the frozen
-    # copy is refreshed instead of carrying an override.
-    assert kb_changed["reasons"] == ["system_prompt_changed", "context_moved",
-                                     "frozen_system_refreshed"]
-    rewritten = _turn([system("09:05", kb="a.md, b.md"), {"role": "user", "content": "[summary] go"}])
-    assert rewritten["reasons"] == ["history_rewritten_at_block_0"]
-
-
 def test_conversations_are_keyed_by_usage_context():
     msgs = [{"role": "user", "content": "hi"}]
     with usage_context("agent_turn", "a1", "A", "s1"):
@@ -317,52 +273,12 @@ CALL = {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": 
 RESULT = {"role": "tool", "tool_call_id": "c1", "content": "sunny"}
 
 
-def test_context_blocks_never_move_and_only_changes_are_appended():
-    _, first = _ctx_turn([_sys("09:00:00"), STATE], [{"role": "user", "content": "go"}])
-    assert first[1].startswith("[context]\nCurrent date/time")
-
-    # Same turn, one tool step later: earlier blocks unchanged, no new context.
-    _, step = _ctx_turn([_sys("09:00:00"), STATE], [{"role": "user", "content": "go"}, CALL, RESULT])
-    assert step[:2] == first and len(step) == 4
-
-    # New turn: the clock changed, the agent state did not.
-    history = [{"role": "user", "content": "go"}, CALL, RESULT, {"role": "user", "content": "more"}]
-    _, turn2 = _ctx_turn([_sys("09:07:12"), STATE], history)
-    assert turn2[:4] == step
-    assert turn2[4] == "[user]\nmore"
-    assert turn2[5].startswith("[context update]")
-    assert "09:07:12" in turn2[5] and "Agent State" not in turn2[5]
-    out, _ = _ctx_turn([_sys("09:07:12"), STATE], history)
-    assert out["diagnostics"]["cache"]["reasons"] == []
 
 
-def test_agent_state_change_and_removal_are_updates():
-    history = [{"role": "user", "content": "go"}]
-    _ctx_turn([_sys("09:00:00"), STATE], history)
-    changed = {"role": "system", "content": "## Agent State\nfocus: task 22"}
-    _, blocks = _ctx_turn([_sys("09:00:00"), changed], history)
-    assert blocks[-1] == ("[context update] Each section below replaces the earlier value of the "
-                          "section with the same heading.\n## Agent State\nfocus: task 22")
-    _, blocks = _ctx_turn([_sys("09:00:00")], history)
-    assert blocks[-1].endswith("## Agent State: (no longer active)")
 
 
-def test_skill_receipt_keeps_the_full_skill_text():
-    history = [{"role": "user", "content": "go"}]
-    full = {"role": "system", "content": "## Skill Context: deploy\n\nStep 1: build. Step 2: ship."}
-    receipt = {"role": "system", "content": '## Skill Context: deploy\n\n[Skill "deploy" is loaded. '
-               'Refer to earlier system message for full instructions.]'}
-    _, first = _ctx_turn([_sys("09:00:00"), full], history)
-    _, second = _ctx_turn([_sys("09:00:00"), receipt], history + [CALL, RESULT])
-    assert second[:2] == first and "Step 2: ship." in second[1]
-    assert not any(b.startswith("[context update]") for b in second)
 
 
-def test_rewritten_history_resends_the_whole_context():
-    _ctx_turn([_sys("09:00:00"), STATE], [{"role": "user", "content": "go"}, CALL, RESULT])
-    _, blocks = _ctx_turn([_sys("09:00:00"), STATE], [{"role": "user", "content": "[summary] went"}])
-    assert blocks[0] == "[user]\n[summary] went"
-    assert blocks[1].startswith("[context]\nCurrent date/time") and "Agent State" in blocks[1]
 
 
 def _system_arg(run):
@@ -379,40 +295,10 @@ def _kb_turn(kb, history, extra=""):
     return out, run, [b["text"] for b in _blocks(run)]
 
 
-def test_changed_system_sections_become_context_updates_and_the_prompt_stays_frozen():
-    history = [{"role": "user", "content": "go"}]
-    _, first_run, _ = _kb_turn("- a.md", history)
-    out, run, blocks = _kb_turn("- a.md\n- b.md", history + [CALL, RESULT])
-    assert _system_arg(run) == _system_arg(first_run)
-    assert out["diagnostics"]["cache"]["reasons"] == []
-    assert out["diagnostics"]["cache"]["instruction_overrides"] == 1
-    assert blocks[-1].startswith("[context update]")
-    assert blocks[-1].endswith("## Knowledge Base\n- a.md\n- b.md")
-    assert "## Rules" not in blocks[-1]
-
-    # Next step: the override is already in place, nothing new is appended.
-    _, _, again = _kb_turn("- a.md\n- b.md", history + [CALL, RESULT, CALL, RESULT])
-    assert again[:len(blocks)] == blocks and not again[-1].startswith("[context")
-
-    # The section goes back to the frozen text: one update restores it.
-    _, _, restored = _kb_turn("- a.md", history + [CALL, RESULT, CALL, RESULT])
-    assert restored[-1].endswith("## Knowledge Base\n- a.md")
 
 
-def test_large_system_changes_refresh_the_frozen_prompt():
-    history = [{"role": "user", "content": "go"}]
-    _kb_turn("- a.md", history)
-    big = "\n".join(f"- doc{i}.md" for i in range(60))
-    out, run, blocks = _kb_turn(big, history)
-    assert big in _system_arg(run)
-    assert "frozen_system_refreshed" in out["diagnostics"]["cache"]["reasons"]
-    assert not any(b.startswith("[context") for b in blocks)
 
 
-def test_headings_inside_code_fences_do_not_split_sections():
-    prompt = "Intro\n\n## Script\n```bash\n# not a heading\necho hi\n```\n\n## Next\nx"
-    keys = [key for key, _ in claude_cli._sections(prompt)]
-    assert keys == ["instructions: (preamble)", "instructions: ## Script", "instructions: ## Next"]
 
 
 # ── native tool mode ──────────────────────────────────────────────────────────
@@ -587,43 +473,35 @@ def _native_step(tools, history):
     return result["diagnostics"]["cache"], _catalogue(proc), blocks
 
 
-def test_pruned_tools_stay_in_the_catalogue_and_are_reported_unavailable(native_mode):
-    full = [_tool("bash"), _tool("send_file"), _tool("monitor")]
-    history = [{"role": "user", "content": "go"}]
-    _, first, _ = _native_step(full, history)
-    assert first == ["bash", "monitor", "send_file"]  # sorted, stable
+def test_cache_diagnosis_explains_each_kind_of_miss():
+    def system(kb="a.md"):
+        return {"role": "system", "content": f"Rules. KB: {kb}"}
 
-    # Iteration 3: the agent loop prunes the never-called tools.
-    history = history + [CALL, RESULT]
-    diag, pruned, blocks = _native_step([_tool("bash")], history)
-    assert pruned == first and "tools_changed" not in diag["reasons"]
-    assert blocks[-1].endswith("not available right now, do not call them: monitor, send_file.")
+    step = [{"role": "user", "content": "go"},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function",
+             "function": {"name": "get_weather", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "c1", "content": "sunny"}]
 
-    # Next turn: the full list is back; one small update says so.
-    history = history + [{"role": "user", "content": "again"}]
-    diag, again, blocks = _native_step(full, history)
-    assert again == first and diag["reasons"] == []
-    assert blocks[-1].endswith("Tool availability: all listed tools are available.")
-
-
-def test_a_new_tool_changes_the_catalogue_once(native_mode):
-    history = [{"role": "user", "content": "go"}]
-    _native_step([_tool("bash")], history)
-    diag, catalogue, _ = _native_step([_tool("bash"), _tool("deploy")], history + [CALL, RESULT])
-    assert catalogue == ["bash", "deploy"] and diag["reasons"] == ["tools_changed"]
-    diag, _, _ = _native_step([_tool("bash"), _tool("deploy")], history + [CALL, RESULT, CALL, RESULT])
-    assert diag["reasons"] == []
+    assert _turn([system(), step[0]])["reasons"] == ["first_call"]
+    grown = _turn([system()] + step)
+    assert grown["reasons"] == [] and grown["reused_blocks"] == 1
+    next_turn = _turn([system()] + step + [{"role": "user", "content": "more"}])
+    assert next_turn["reasons"] == [] and next_turn["reused_blocks"] == 3
+    kb_changed = _turn([system("a.md, b.md")] + step + [{"role": "user", "content": "more"}])
+    assert kb_changed["reasons"] == ["system_prompt_changed"]
+    rewritten = _turn([system("a.md, b.md"), {"role": "user", "content": "[summary] go"}])
+    assert rewritten["reasons"] == ["history_rewritten_at_block_0"]
 
 
-def test_schema_mode_keeps_pruned_tools_in_the_system_prompt():
-    history = [{"role": "user", "content": "go"}]
-    full = [_tool("bash"), _tool("send_file")]
-    with usage_context("agent_turn", "hurayrah", "Hurayrah", "s2"):
-        _, first = _run({"result": "", "structured_output": {"text": "", "done": True, "tool_calls": []},
-                         "usage": {}}, messages=[{"role": "system", "content": "Be brief."}] + history,
-                        tools=full)
-        out, second = _run({"result": "", "structured_output": {"text": "", "done": True, "tool_calls": []},
-                            "usage": {}}, messages=[{"role": "system", "content": "Be brief."}] + history
-                           + [CALL, RESULT], tools=[_tool("bash")])
-    assert _system_arg(second) == _system_arg(first) and '"send_file"' in _system_arg(second)
-    assert out["diagnostics"]["cache"]["reasons"] == []
+def test_late_system_notes_stay_in_the_history():
+    """Late system messages arrive as user-role [System] text (LLMClient) and
+    are sent where they are; only the first system message is the CLI prompt."""
+    messages = [
+        {"role": "system", "content": "Rules."},
+        {"role": "user", "content": "now\n\n[System]\n## Agent State\nfocus: task 21"},
+    ]
+    _, run = _run({"result": "ok", "usage": {}}, messages=messages)
+    system = run.call_args.args[0][run.call_args.args[0].index("--system-prompt") + 1]
+    assert system.startswith("Rules.")
+    assert [b["text"] for b in _blocks(run)] == ["[user]\nnow\n\n[System]\n## Agent State\nfocus: task 21"]
+

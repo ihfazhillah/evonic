@@ -77,11 +77,6 @@ MAX_IMAGES = 4
 # The structured-output channel itself is a synthetic tool inside the CLI.
 _STRUCTURED_OUTPUT_TOOL = "StructuredOutput"
 
-# Line appended by ``build_system_prompt`` when ``inject_datetime`` is on
-# (``context.DATETIME_LINE_PREFIX``). It changes every turn, so it is moved
-# out of the system prompt, which must stay byte-stable to be cached.
-_DATETIME_LINE = re.compile(r"\n*^Current date/time: [^\n]*", re.MULTILINE)
-
 _NUDGE = (
     "[evonic]\nYour last reply set done=false but contained no tool_calls, so nothing "
     "was executed and your turn would end here. Reply again now with the tool_calls "
@@ -220,40 +215,15 @@ def _text_block(text: str) -> Dict[str, Any]:
 
 
 def _split_system(messages: List[Dict[str, Any]]):
-    """Split messages into ``(system_prompt, context_parts, history)``.
+    """Split messages into ``(system_prompt, history)``.
 
-    Only the first system message becomes the CLI system prompt. The other
-    leading system messages (agent state, skill context) are rewritten by the
-    agent loop between iterations; at the front of the prompt each rewrite
-    would invalidate the cache for the whole history, so they become context
-    parts, keyed by their first line. System messages inside the history stay
-    where they are.
+    The first system message is the CLI system prompt. LLMClient has already
+    merged the leading system messages into it and keeps later ones in place
+    as user-role text, so Evonic's core decides what stays stable.
     """
-    system_prompt = ""
-    parts: List[tuple] = []
-    index = 0
-    while index < len(messages) and messages[index].get("role") == "system":
-        text = _content_text(messages[index].get("content"))
-        if index == 0:
-            system_prompt = text
-        elif text:
-            parts.append((text.strip().splitlines()[0], text))
-        index += 1
-
-    stamps = [m.group(0).strip() for m in _DATETIME_LINE.finditer(system_prompt)]
-    if stamps:
-        system_prompt = _DATETIME_LINE.sub("", system_prompt)
-        parts = [("datetime", "\n".join(stamps))] + parts
-    return system_prompt, _unique_keys(parts), messages[index:]
-
-
-def _unique_keys(parts: List[tuple]) -> List[tuple]:
-    seen: Dict[str, int] = {}
-    unique = []
-    for key, text in parts:
-        seen[key] = seen.get(key, 0) + 1
-        unique.append((key if seen[key] == 1 else f"{key} #{seen[key]}", text))
-    return unique
+    if messages and messages[0].get("role") == "system":
+        return _content_text(messages[0].get("content")), messages[1:]
+    return "", messages
 
 
 def _history_blocks(history: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -297,114 +267,6 @@ def _history_blocks(history: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             blocks.append(_text_block(f"[system]\n{_content_text(message.get('content'))}"))
     flush_tool_results()
     return blocks or [_text_block("[user]\n(empty)")]
-
-
-# Share of the frozen system prompt that instruction overrides may reach before
-# the frozen copy is refreshed (one full cache miss) instead of growing further.
-_MAX_OVERRIDE_SHARE = 0.3
-_INSTRUCTIONS = "instructions: "
-_SECTION_HEADING = re.compile(r"^#{1,2} \S")
-
-
-def _sections(prompt: str) -> List[tuple]:
-    """Split a prompt into ``(heading, text)`` at ``#``/``##`` headings outside code fences."""
-    sections: List[tuple] = []
-    heading, lines, fenced = "(preamble)", [], False
-    for line in prompt.split("\n"):
-        if line.lstrip().startswith("```"):
-            fenced = not fenced
-        if not fenced and _SECTION_HEADING.match(line):
-            sections.append((heading, "\n".join(lines)))
-            heading, lines = line.strip(), []
-        lines.append(line)
-    sections.append((heading, "\n".join(lines)))
-    return _unique_keys([(f"{_INSTRUCTIONS}{h}", t.strip("\n")) for h, t in sections])
-
-
-def _instruction_overrides(frozen: str, prompt: str):
-    """Sections of ``prompt`` that differ from the frozen system prompt.
-
-    Returns ``(parts, defaults, size)``: the changed or new sections as context
-    parts, the frozen text of every section (what an override falls back to),
-    and the total size of the overrides in characters.
-    """
-    old = dict(_sections(frozen))
-    new = _sections(prompt)
-    parts = []
-    for key, text in new:
-        if old.get(key) != text:
-            parts.append((key, text if key != f"{_INSTRUCTIONS}(preamble)"
-                          else "[updated opening of your instructions]\n" + text))
-    names = {key for key, _ in new}
-    for key in old:
-        if key not in names:
-            parts.append((key, f"{key[len(_INSTRUCTIONS):]}: (removed from your instructions)"))
-    return parts, old, sum(len(text) for _, text in parts)
-
-
-# Receipt the agent loop puts in place of a skill's SYSTEM.md after its first
-# iteration (backend/agent_runtime/llm_loop.py). The full text already sent
-# stays valid, so the receipt is not an update.
-_SKILL_RECEIPT = re.compile(r'\[Skill ".*" is loaded\. Refer to earlier system message')
-
-_CONTEXT_HEADER = "[context]"
-_CONTEXT_UPDATE_HEADER = ("[context update] Each section below replaces the earlier "
-                          "value of the section with the same heading.")
-
-
-def _place_context(base: List[Dict[str, Any]], parts: List[tuple],
-                   log: List[Dict[str, Any]], defaults: Optional[Dict[str, str]] = None):
-    """Insert context blocks into the history so they never move.
-
-    ``log`` holds the context blocks sent before, each anchored to the chain
-    hash of the history block it followed. Entries whose anchor is still in the
-    history are re-sent in place, byte for byte. Only sections whose value
-    changed since then go out as a new entry after the last history block, so
-    a datetime or agent-state change no longer invalidates the cached history.
-    When the history was rewritten (summary) the anchors are gone and the
-    whole context is sent again from scratch. ``defaults`` gives the value a
-    section falls back to when it is no longer overridden (the frozen system
-    prompt's own text). Returns ``(blocks, log)``.
-    """
-    hashes = _block_hashes(base)
-    present = set(hashes)
-    kept = [entry for entry in log if entry["anchor"] == "" or entry["anchor"] in present]
-
-    sent: Dict[str, Optional[str]] = {}
-    for entry in kept:
-        sent.update(entry["values"])
-    current = dict(parts)
-    for key, text in (defaults or {}).items():
-        if key in sent and key not in current:
-            current[key] = text
-    changed: Dict[str, Optional[str]] = {}
-    for key, text in current.items():
-        if sent.get(key) == text:
-            continue
-        if sent.get(key) is not None and _SKILL_RECEIPT.search(text):
-            continue
-        changed[key] = text
-    for key, text in sent.items():
-        if text is not None and key not in current:
-            changed[key] = None
-
-    if changed:
-        lines = [text if text is not None else f"{key}: (no longer active)"
-                 for key, text in changed.items()]
-        replaces = sent or any(key.startswith(_INSTRUCTIONS) for key in changed)
-        header = _CONTEXT_UPDATE_HEADER if replaces else _CONTEXT_HEADER
-        kept = kept + [{"anchor": hashes[-1] if hashes else "",
-                        "values": changed,
-                        "text": header + "\n" + "\n\n".join(lines)}]
-
-    by_anchor: Dict[str, List[Dict[str, Any]]] = {}
-    for entry in kept:
-        by_anchor.setdefault(entry["anchor"], []).append(_text_block(entry["text"]))
-    blocks = list(by_anchor.get("", []))
-    for block, chain in zip(base, hashes):
-        blocks.append(block)
-        blocks.extend(by_anchor.get(chain, []))
-    return blocks, kept
 
 
 def _tool_instructions(tools: List[Dict[str, Any]], tool_choice: Optional[str]) -> str:
@@ -544,43 +406,6 @@ def _tool_calls(structured: Dict[str, Any]) -> List[Dict[str, Any]]:
             "function": {"name": str(call["name"]), "arguments": arguments},
         })
     return calls
-
-
-# ── Tool catalogue per conversation ──────────────────────────────────────────
-# The tool definitions sit at the very front of the prompt, so any change to
-# the list invalidates the cache for everything after it. Evonic changes the
-# list often: the agent loop prunes never-called tools from the third
-# iteration on and restores them on the next turn, and skills add or remove
-# tools. The adapter therefore keeps sending every tool seen in the
-# conversation (sorted, stable) and reports which ones are currently not
-# offered through the append-only context. Evonic still validates each call,
-# so a tool that was disabled or unloaded is refused there as before.
-
-_TOOL_AVAILABILITY = "tool availability"
-_ALL_TOOLS_AVAILABLE = "Tool availability: all listed tools are available."
-
-
-def _tool_union(seen: Dict[str, Dict[str, Any]], tools: List[Dict[str, Any]]):
-    """Return ``(catalogue, union, availability_part)``.
-
-    ``catalogue`` is the sorted tool list to send, ``union`` the updated
-    name -> tool map to remember, ``availability_part`` a context part naming
-    the tools Evonic did not offer on this call (``None`` when all are offered).
-    """
-    union = dict(seen)
-    offered = []
-    for tool in tools:
-        name = tool.get("function", {}).get("name")
-        if name:
-            union[name] = tool
-            offered.append(name)
-    missing = sorted(set(union) - set(offered))
-    part = None
-    if missing:
-        part = (_TOOL_AVAILABILITY,
-                "Tool availability: these tools are not available right now, do not "
-                "call them: " + ", ".join(missing) + ".")
-    return [union[name] for name in sorted(union)], union, part
 
 
 # ── Native tools over MCP ────────────────────────────────────────────────────
@@ -776,7 +601,7 @@ def _native_tool_calls(tool_uses: List[Dict[str, Any]], aliases: Dict[str, str])
 
 # ── Cache diagnostics ────────────────────────────────────────────────────────
 # Per-conversation memory of what the previous call sent, so a cache miss can
-# be explained (system prompt changed, history rewritten, context moved). It is
+# be explained (system prompt changed, history rewritten, tools changed). It is
 # best-effort: a restart only loses the comparison for the next call.
 
 _CONVERSATION_LIMIT = 256
@@ -823,11 +648,6 @@ def _remember(key: str, state: Dict[str, Any]) -> None:
             _conversations.popitem(last=False)
 
 
-def _context_index(blocks: List[Dict[str, Any]]) -> Optional[int]:
-    return next((i for i, b in enumerate(blocks)
-                 if str(b.get("text", "")).startswith("[context")), None)
-
-
 def _diagnose(previous: Optional[Dict[str, Any]], system_hash: str,
               hashes: List[str], tools_hash: str = "") -> Dict[str, Any]:
     """Explain, before the call, which part of the prompt can no longer hit the cache."""
@@ -843,10 +663,7 @@ def _diagnose(previous: Optional[Dict[str, Any]], system_hash: str,
     if previous["system_hash"] != system_hash:
         reasons.append("system_prompt_changed")
     if reused < len(old):
-        if previous.get("context_index") == reused:
-            reasons.append("context_moved")
-        else:
-            reasons.append(f"history_rewritten_at_block_{reused}")
+        reasons.append(f"history_rewritten_at_block_{reused}")
     return {"reasons": reasons, "reused_blocks": reused, "previous_blocks": len(old)}
 
 
@@ -877,42 +694,17 @@ def send_request(
     if not binary:
         return _fail("connection_error", get_status()["error"], 0)
 
-    system_prompt, parts, history = _split_system(messages)
+    system_prompt, history = _split_system(messages)
     system_prompt = system_prompt or "You are a helpful assistant."
-    base = _history_blocks(history)
-    key = _conversation_key(model, system_prompt, base)
+    blocks = _history_blocks(history)
+    key = _conversation_key(model, system_prompt, blocks)
     previous = _conversation(key) or {}
 
     mode = tool_mode() if tools else None
-    seen_tools = previous.get("tools", {})
-    if tools:
-        tools, seen_tools, availability = _tool_union(seen_tools, tools)
-        if availability:
-            parts = parts + [availability]
     if mode == "native":
         system_prompt += _native_tool_note(tool_choice)
     elif tools:
         system_prompt += _tool_instructions(tools, tool_choice)
-
-    # The system prompt sent to the CLI stays frozen for the conversation:
-    # Evonic rebuilds it when KB files, memory keys or the agent roster change,
-    # and any byte changed there invalidates the cache for the entire history.
-    # Changed sections travel as context updates instead.
-    frozen = previous.get("frozen_system")
-    context_log = previous.get("context_log", [])
-    overrides: List[tuple] = []
-    defaults: Dict[str, str] = {}
-    refreshed = False
-    if frozen is not None and frozen != system_prompt:
-        overrides, defaults, size = _instruction_overrides(frozen, system_prompt)
-        if size > _MAX_OVERRIDE_SHARE * len(frozen):
-            frozen, overrides, defaults, context_log, refreshed = system_prompt, [], {}, [], True
-    elif frozen is not None:
-        defaults = dict(_sections(frozen))
-    frozen = system_prompt if frozen is None else frozen
-    defaults = {**defaults, _TOOL_AVAILABILITY: _ALL_TOOLS_AVAILABLE}
-    blocks, context_log = _place_context(base, parts + overrides, context_log, defaults)
-    system_prompt = frozen
 
     cmd = [
         binary, "-p", "--model", model,
@@ -938,9 +730,6 @@ def send_request(
     hashes = _block_hashes(blocks)
     tools_hash = _digest([t.get("function", {}) for t in tools or []])
     diagnosis = _diagnose(previous or None, system_hash, hashes, tools_hash)
-    diagnosis["instruction_overrides"] = len(overrides)
-    if refreshed:
-        diagnosis["reasons"].append("frozen_system_refreshed")
 
     timeout = timeout or DEFAULT_TIMEOUT
     if mode == "native":
@@ -950,9 +739,7 @@ def send_request(
         data, attempts, failure = _run_cli(cmd, blocks, timeout)
     if failure:
         return failure
-    _remember(key, {"system_hash": system_hash, "hashes": hashes,
-                    "context_index": _context_index(blocks), "context_log": context_log,
-                    "frozen_system": frozen, "tools": seen_tools, "tools_hash": tools_hash})
+    _remember(key, {"system_hash": system_hash, "hashes": hashes, "tools_hash": tools_hash})
     runs = [data]
     native_attempts = list(attempts)
 
