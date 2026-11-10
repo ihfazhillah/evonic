@@ -115,6 +115,13 @@
       "description": "A pending stale-task reminder suppresses a repeat only while it is newer than this. Older, unprocessed reminders no longer block a fresh delivery. Default: 300 (5 minutes)."
     },
     {
+      "name": "STALE_REMINDER_COOLDOWN_SECONDS",
+      "label": "Stale Reminder Cooldown (seconds)",
+      "type": "number",
+      "default": 600,
+      "description": "Minimum gap between stale-task reminders for the same task and agent. Default: 600 (10 minutes)."
+    },
+    {
       "name": "CHANNEL_TYPE",
       "label": "Notification Channel Type",
       "type": "string",

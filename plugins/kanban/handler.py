@@ -883,6 +883,9 @@ def _is_task_delayed(task: dict, config: dict) -> bool:
 
 # ─── Scanner ──────────────────────────────────────────────────────────────────
 
+_stale_last_sent: dict = {}  # (agent_id, task_id) -> last stale reminder ts
+
+
 def _notify_stale_task(agent_id: str, task: dict, channel_type: str, sdk=None):
     """Resume a stale in-progress task the agent lost track of.
 
@@ -916,13 +919,26 @@ def _notify_stale_task(agent_id: str, task: dict, channel_type: str, sdk=None):
 
     body += (
         f'</task>\n\n'
-        f'Please resume or close this task:\n'
-        f'1. Call `use_skill("kanban")` to load your kanban tools\n'
-        f'2. Review the task and either continue working on it, or if it is already done:\n'
-        f'   - Call `kanban_update_status(task_id="{task_id}", status="done")`\n'
-        f'   - Call `state("kanban:finish", {{"task_id": "{task_id}"}})`\n'
-        f'3. Send a completion report starting with "{task_ref} selesai:" followed by a brief summary\n'
+        f'This task is still in-progress on the board. Decide which case applies, then ACT with tool calls in this same turn:\n'
+        f'A. NOT finished yet (most common): identify the next unfinished step (build, test, screenshot, commit, PR, review request, etc.) '
+        f'and execute it now with tool calls. Do not reply with a plan or a status report only. Do not defend or explain why the task is still open.\n'
+        f'B. Work is finished: complete the closing steps required by your instructions (e.g. request review/approval), then '
+        f'call `kanban_update_status(task_id="{task_id}", status="done")` and `state("kanban:finish", {{"task_id": "{task_id}"}})`, '
+        f'and send a report starting with "{task_ref} selesai:".\n'
+        f'C. Truly blocked on the owner or another agent: call `state("kanban:pause", {{"task_id": "{task_id}"}})` and state the blocker.\n'
+        f'(Call `use_skill("kanban")` first if kanban tools are not loaded.)\n'
     )
+
+    # Cooldown: at most one stale reminder per task per STALE_REMINDER_COOLDOWN_SECONDS.
+    try:
+        _cooldown = int(_load_config().get('STALE_REMINDER_COOLDOWN_SECONDS', 600))
+    except Exception:
+        _cooldown = 600
+    _ck = (agent_id, str(task_id))
+    with _state_lock:
+        _last = _stale_last_sent.get(_ck)
+    if _last is not None and (time.time() - _last) < _cooldown:
+        return
 
     # Guard: skip if agent is currently processing an LLM turn
     try:
@@ -999,6 +1015,9 @@ def _notify_stale_task(agent_id: str, task: dict, channel_type: str, sdk=None):
     # turn. A deduplicated send, a failure, or a bare hand-off to a live loop
     # (injected/buffered/async) leaves the task unresolved, so release the
     # reservation and let a later scan retry instead of pinning the agent active.
+    if result.get('success'):
+        with _state_lock:
+            _stale_last_sent[_ck] = time.time()
     if result.get('success') and result.get('delivery') == 'runtime':
         _log(f'Sent stale task reminder to agent {agent_id} for task {task_id}', 'info', sdk)
         return
@@ -1549,6 +1568,24 @@ command_registry.register(
 
 # ─── State handler ────────────────────────────────────────────────────────────
 
+def _ensure_active_from_db(agent_id: str):
+    """Self-heal _active_tasks from the DB (lost after restart/stale clear)."""
+    with _state_lock:
+        if agent_id in _active_tasks or agent_id in _pending_tasks or agent_id in _paused_tasks:
+            return _active_tasks.get(agent_id)
+    try:
+        from plugins.kanban.db import kanban_db
+        t = kanban_db.get_active_task_for_agent(agent_id)
+    except Exception:
+        return None
+    if not t:
+        return None
+    with _state_lock:
+        _active_tasks.setdefault(agent_id, str(t["id"]))
+        _task_state_since.setdefault(agent_id, time.time())
+        return _active_tasks.get(agent_id)
+
+
 def _state_handler(agent_id: str, session_id: str, agent_state, label: str, data):
     """Handle kanban workflow state transitions via the state() built-in tool."""
 
@@ -1880,6 +1917,7 @@ def _state_handler(agent_id: str, session_id: str, agent_state, label: str, data
                 'result': 'error',
                 'message': "Missing task_id. Call state('kanban:pause', {'task_id': '<id>'}).",
             }
+        _ensure_active_from_db(agent_id)
         if _active_tasks.get(agent_id) != task_id:
             return {
                 'result': 'error',
@@ -2121,6 +2159,13 @@ def _tool_guard(agent_id: str, tool_name: str, args: dict) -> Optional[dict]:
 
 # ─── Message interceptor ──────────────────────────────────────────────────────
 
+MAX_STALL_NUDGES = 3
+RE_STALL_EXIT = re.compile(
+    r"\?\s*$|\?\s*\n|NEEDS-OWNER|\bblocked\b|terblokir|menunggu (jawaban|keputusan|approval|review)|"
+    r"\b(boleh|bolehkah|apakah|mau|perlu)\b.*\?|\b(shall|should) I\b|selesai:",
+    re.IGNORECASE)
+
+
 def _message_interceptor(agent_id: str, content: str, messages: list):
     """Inject kanban reminders based on workflow state.
 
@@ -2265,6 +2310,7 @@ def _message_interceptor(agent_id: str, content: str, messages: list):
             return None
         return {'inject': _approved_reminder}
 
+    _ensure_active_from_db(agent_id)
     with _state_lock:
         active_task_id = _active_tasks.get(agent_id)
     if not active_task_id:
@@ -2299,6 +2345,22 @@ def _message_interceptor(agent_id: str, content: str, messages: list):
         if not any(m.get('role') == 'user' and m.get('content') == _active_plan_nudge
                    for m in messages):
             return {'inject': _active_plan_nudge}
+
+    # -- stall guard: final answer without tool calls while task is active --
+    # Agents tend to end a turn with a plan or status report ("next: build, test")
+    # instead of executing. Push them back into the loop, capped per turn.
+    if not just_called and content and not RE_STALL_EXIT.search(content):
+        _stall_nudge = (
+            f"[SYSTEM REMINDER] Task #{task_id} is still in-progress and you ended your reply "
+            f"without any tool call. If unfinished steps remain, execute the next one NOW with a "
+            f"tool call (do not restate the plan). If the work is complete, finish the closing "
+            f"steps and call kanban_update_status(task_id='{task_id}', status='done'). If you are "
+            f"blocked on the owner, ask the question explicitly or call "
+            f"state('kanban:pause', {{'task_id': '{task_id}'}})."
+        )
+        _n = sum(1 for m in messages if m.get('role') == 'user' and m.get('content') == _stall_nudge)
+        if _n < MAX_STALL_NUDGES:
+            return {'inject': _stall_nudge}
 
     # ── progress reminder: agent used a real tool, time to log progress ─────
     with _state_lock:
