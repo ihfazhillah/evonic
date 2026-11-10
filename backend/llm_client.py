@@ -45,49 +45,80 @@ _LLM_ERROR_MESSAGES = {
 }
 
 
+LATE_SYSTEM_PREFIX = "[System]\n"
+
+
+def _content_as_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if content is None:
+        return ""
+    return json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
 def _normalize_system_messages(
     messages: List[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
-    """Return a provider-safe message snapshot with system instructions first.
+    """Return a provider-safe message snapshot with system role only at index 0.
 
     Strict chat templates, including Qwen templates used by llama.cpp, reject
-    any system-role message after the conversation begins. Consolidate every
-    system message at index 0 while preserving the exact order and fields of
-    all non-system messages. Caller-owned dictionaries and the input list are
-    never mutated.
+    any system-role message after the conversation begins.
+
+    The leading run of system messages is merged into one system message at
+    index 0. A system message that appears later in the conversation (Agent
+    State, skill instructions, background-job notes, ...) is sent where it
+    is, as user-role text prefixed with ``[System]``: merged into the user
+    message right before it, or as its own user message, and moved after a
+    run of tool results so tool-call/result pairs stay contiguous.
+
+    Keeping late notes in place matters for prompt caching: hoisting them
+    into the system prompt changed the very start of the request whenever
+    any of them changed, so no provider could reuse the cached history.
+
+    Caller-owned dictionaries and the input list are never mutated.
     """
     copied_messages = [message.copy() for message in messages]
-    system_messages = [
-        message for message in copied_messages
-        if message.get("role") == "system"
-    ]
-    if not system_messages:
-        return copied_messages
+    lead = 0
+    while lead < len(copied_messages) and copied_messages[lead].get("role") == "system":
+        lead += 1
 
-    non_system_messages = [
-        message for message in copied_messages
-        if message.get("role") != "system"
-    ]
-    merged_system = system_messages[0].copy()
-    if len(system_messages) > 1:
-        def _content_text(content: Any) -> str:
-            if isinstance(content, str):
-                return content
-            if content is None:
-                return ""
-            return json.dumps(
-                content,
-                ensure_ascii=False,
-                sort_keys=True,
-                separators=(",", ":"),
+    result: List[Dict[str, Any]] = []
+    if lead:
+        merged_system = copied_messages[0].copy()
+        if lead > 1:
+            merged_system["content"] = "\n\n".join(
+                _content_as_text(message.get("content", ""))
+                for message in copied_messages[:lead]
             )
+        result.append(merged_system)
 
-        merged_system["content"] = "\n\n".join(
-            _content_text(message.get("content", ""))
-            for message in system_messages
-        )
+    pending: List[str] = []
 
-    return [merged_system, *non_system_messages]
+    def _flush() -> None:
+        if not pending:
+            return
+        note = "\n\n".join(LATE_SYSTEM_PREFIX + text for text in pending)
+        pending.clear()
+        previous = result[-1] if result else None
+        if previous is not None and previous.get("role") == "user":
+            content = previous.get("content")
+            if isinstance(content, list):
+                previous["content"] = list(content) + [{"type": "text", "text": note}]
+            else:
+                previous["content"] = (_content_as_text(content) + "\n\n" + note
+                                       if content else note)
+        else:
+            result.append({"role": "user", "content": note})
+
+    for message in copied_messages[lead:]:
+        if message.get("role") == "system":
+            pending.append(_content_as_text(message.get("content", "")))
+            continue
+        if pending and message.get("role") != "tool":
+            _flush()
+        result.append(message)
+    _flush()
+    return result
 
 
 def _format_llm_error(error_type: str, context: Optional[Dict[str, Any]] = None) -> str:

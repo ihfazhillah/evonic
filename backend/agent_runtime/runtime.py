@@ -374,6 +374,11 @@ def _apply_wrapper_prefix(messages: list, enabled: bool,
             _wrapped = msg.pop('_wrapped', None)
             is_current = (i == len(messages) - 1)
             if is_current or _wrapped:
+                # Only the current message gets the dynamic notes (staleness,
+                # random skill reminder). Earlier messages always get the plain
+                # prefix so they stay byte-identical across turns and the prompt
+                # cache keeps the history.
+                prefix = effective_prefix if is_current else WRAPPER_PREFIX
                 content = msg['content']
                 # Handle multimodal content (list of parts) where the text
                 # lives inside a part dict instead of as a plain string.
@@ -386,7 +391,7 @@ def _apply_wrapper_prefix(messages: list, enabled: bool,
                     if is_current and len(_text.split()) < 4:
                         continue
                     if _text_part_idx is not None:
-                        content[_text_part_idx]['text'] = effective_prefix + _text
+                        content[_text_part_idx]['text'] = prefix + _text
                 else:
                     # Plain string content
                     # Skip wrapper injection for short current-turn messages
@@ -395,7 +400,7 @@ def _apply_wrapper_prefix(messages: list, enabled: bool,
                     # wrapper would waste tokens.
                     if is_current and len(content.split()) < 4:
                         continue
-                    msg['content'] = effective_prefix + content
+                    msg['content'] = prefix + content
 
 
 def _build_long_gap_context(chatlog, gap_weeks: int) -> Optional[str]:

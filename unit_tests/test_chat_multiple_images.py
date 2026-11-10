@@ -150,7 +150,7 @@ def test_manifest_survives_pruned_history_and_deduplicates_visible_ids(monkeypat
                  if m['role'] == 'system' and m['content'].startswith('## Session Attachments')]
     assert len(manifests) == 1
     assert 'id=11' in manifests[0] and 'id=12' not in manifests[0]
-    assert messages[1]['content'] == manifests[0]
+    assert messages[-1]['content'] == manifests[0]  # appended, not inserted up front
 
 
 def test_api_chat_accepts_repeated_files_and_preserves_image_order(monkeypatch):

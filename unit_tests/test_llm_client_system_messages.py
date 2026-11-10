@@ -28,21 +28,21 @@ def test_normalize_system_messages_hoists_and_merges_without_reordering_protocol
 
     normalized = _normalize_system_messages(messages)
 
-    assert normalized[0] == {
-        "role": "system",
-        "content": "primary\n\nlate instruction",
-        "name": "base",
-    }
+    # The late note stays where it is (as user-role text), moved past the tool
+    # result so the tool-call/result pair stays contiguous.
+    assert normalized[0] == {"role": "system", "content": "primary", "name": "base"}
     assert [message["role"] for message in normalized] == [
-        "system", "user", "assistant", "tool", "assistant",
+        "system", "user", "assistant", "tool", "user", "assistant",
     ]
-    assert normalized[1:] == [
+    assert normalized[4] == {"role": "user", "content": "[System]\nlate instruction"}
+    assert [normalized[1], normalized[2], normalized[3], normalized[5]] == [
         canonical[1], canonical[2], canonical[4], canonical[5],
     ]
     assert messages == canonical
     assert normalized is not messages
     assert all(message is not original for message, original in zip(
-        normalized[1:], [messages[1], messages[2], messages[4], messages[5]]
+        [normalized[1], normalized[2], normalized[3], normalized[5]],
+        [messages[1], messages[2], messages[4], messages[5]]
     ))
 
 
@@ -62,8 +62,7 @@ def test_normalize_system_messages_is_deterministic_for_non_string_content():
         separators=(",", ":"),
     )
     assert normalized == [
-        {"role": "system", "content": f"{expected_json}\n\n"},
-        {"role": "user", "content": "hello"},
+        {"role": "user", "content": f"hello\n\n[System]\n{expected_json}\n\n[System]\n"},
     ]
 
 
@@ -98,8 +97,7 @@ def test_chat_completion_normalizes_messages_before_codex_dispatch():
     assert result is expected_result
     sent_messages = send.call_args.args[0]
     assert sent_messages == [
-        {"role": "system", "content": "late"},
-        {"role": "user", "content": "question"},
+        {"role": "user", "content": "question\n\n[System]\nlate"},
         {"role": "assistant", "content": "answer"},
     ]
     assert messages == canonical
@@ -152,9 +150,35 @@ def test_openai_payload_sends_system_only_at_index_zero():
     sent_messages = post.call_args.kwargs["json"]["messages"]
     assert result["success"] is True, result
     assert sent_messages == [
-        {"role": "system", "content": "base\n\nlate context"},
-        {"role": "user", "content": "question"},
+        {"role": "system", "content": "base"},
+        {"role": "user", "content": "question\n\n[System]\nlate context"},
         {"role": "assistant", "content": "answer"},
     ]
     assert all(message["role"] != "system" for message in sent_messages[1:])
     assert messages == canonical
+
+
+def test_leading_system_block_is_merged_and_late_notes_never_touch_it():
+    """A changing late note must not change the system prompt (prompt cache)."""
+    base = [
+        {"role": "system", "content": "base"},
+        {"role": "system", "content": "channel rules"},
+        {"role": "user", "content": "task"},
+    ]
+    first = _normalize_system_messages(base + [{"role": "system", "content": "state v1"}])
+    second = _normalize_system_messages(base + [{"role": "system", "content": "state v2"}])
+    assert first[0] == second[0] == {"role": "system", "content": "base\n\nchannel rules"}
+
+
+def test_late_note_after_tool_results_becomes_its_own_user_message():
+    messages = [
+        {"role": "system", "content": "base"},
+        {"role": "user", "content": "task"},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "bash", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+        {"role": "system", "content": "state v2"},
+    ]
+    normalized = _normalize_system_messages(messages)
+    assert normalized[-1] == {"role": "user", "content": "[System]\nstate v2"}
+    assert normalized[-2]["role"] == "tool"

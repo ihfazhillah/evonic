@@ -1434,7 +1434,10 @@ def sync_session_attachment_manifest(messages: list, session_id: str,
                     visible_ids.update(pattern.findall(part['text']))
     manifest = build_session_attachment_manifest(session_id, agent_id, visible_ids)
     if manifest:
-        messages.insert(1, {'role': 'system', 'content': manifest})
+        # At the end, not up front: the manifest changes as attachments come
+        # and go, and inserting it at index 1 invalidated the prompt cache for
+        # the whole history whenever it did.
+        messages.append({'role': 'system', 'content': manifest})
 
 
 def append_attachment_note(msg: dict,

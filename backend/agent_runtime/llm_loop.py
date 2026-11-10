@@ -680,8 +680,10 @@ def run_tool_loop(agent: Dict[str, Any],
 
     # Restore persisted skill state for this session (survives across turns until unload or clear)
     _skill_system_mds: dict = dict(session_skill_mds.get(session_id, {}))
-    # Track which skill SYSTEM.md have been fully injected this loop (for compact receipts)
-    _injected_skills: set = set()
+    # Append-only placement for Agent State and skill instructions (see context_log)
+    from backend.agent_runtime.context_log import ContextLog
+    _context_log = ContextLog()
+    _context_sections_ever: Dict[str, Optional[str]] = {}
     _loaded_lazy_skills: dict = {
         sk_id: [td.get('function', {}).get('name', '') for td in tds]
         for sk_id, tds in session_skill_tools.get(session_id, {}).items()
@@ -1191,49 +1193,24 @@ def run_tool_loop(agent: Dict[str, Any],
                     'external_user_id': external_user_id, 'channel_id': channel_id,
                 })
 
-        # Inject / update mental state system message before each LLM call
+        # Agent State and loaded skill instructions go through the turn's
+        # append-only context log: sent after the newest message when they are
+        # new or changed, never rewritten in place, so the cached prompt prefix
+        # (system prompt + history) survives every iteration.
+        _context_sections: Dict[str, Optional[str]] = {}
         ms = agent_context.get('agent_state')
         if ms is not None:
-            state_msg = {"role": "system",
-                         "content": ms.render(agent_id=agent_id,
-                                              cmp_enabled=bool(agent_context.get('enable_cmp')),
-                                              agent_name=agent_context.get('agent_name')
-                                                         or agent_context.get('name'),
-                                              update_tasks_available='update_tasks' in _available_tool_names)}
-            state_idx = next(
-                (i for i, m in enumerate(messages)
-                 if m.get('role') == 'system' and '## Agent State' in m.get('content', '')),
-                None
-            )
-            if state_idx is not None:
-                messages[state_idx] = state_msg
-            else:
-                messages.insert(1, state_msg)
-
-        # Inject / update persistent skill SYSTEM.md as system messages (re-injected each iteration
-        # so skill instructions survive summarization in long conversations).
-        # On subsequent iterations skills already injected get a compact receipt instead
-        # of the full SYSTEM.md to save tokens.
+            _context_sections['agent_state'] = ms.render(
+                agent_id=agent_id,
+                cmp_enabled=bool(agent_context.get('enable_cmp')),
+                agent_name=agent_context.get('agent_name') or agent_context.get('name'),
+                update_tasks_available='update_tasks' in _available_tool_names)
         for sk_id, sk_content in _skill_system_mds.items():
-            marker = f'## Skill Context: {sk_id}'
-            if sk_id in _injected_skills:
-                sk_msg = {
-                    "role": "system",
-                    "content": f'{marker}\n\n[Skill "{sk_id}" is loaded. Refer to earlier system message for full instructions.]'
-                }
-            else:
-                sk_msg = {"role": "system", "content": f"{marker}\n\n{sk_content}"}
-                _injected_skills.add(sk_id)
-            sk_idx = next(
-                (i for i, m in enumerate(messages)
-                 if m.get('role') == 'system' and marker in m.get('content', '')),
-                None
-            )
-            if sk_idx is not None:
-                messages[sk_idx] = sk_msg
-            else:
-                insert_at = 2 if agent_context.get('agent_state') is not None else 1
-                messages.insert(insert_at, sk_msg)
+            _context_sections[f'skill:{sk_id}'] = f"## Skill Context: {sk_id}\n\n{sk_content}"
+        _context_log.sync(messages, _context_sections, removed_text={
+            key: f"## Skill Context: {key[len('skill:'):]}\n\n(unloaded - ignore its earlier instructions)"
+            for key in _context_sections_ever if key.startswith('skill:')})
+        _context_sections_ever.update(_context_sections)
 
         # ── Layer A: Incoming Message Guard (pre-LLM injection scan) ──
         _inj_cfg_a = _agent_ig_config
