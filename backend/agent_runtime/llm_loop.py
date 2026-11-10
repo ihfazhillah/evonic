@@ -1162,6 +1162,9 @@ def run_tool_loop(agent: Dict[str, Any],
                     # for an image the model already receives natively.
                     merged = _native_images.strip_describe_image_hints(
                         [{'role': 'user', 'content': merged}])[0].get('content', merged)
+                if agent.get('inject_datetime'):
+                    from backend.agent_runtime.context import message_stamp
+                    merged = message_stamp() + " " + merged
                 messages.append({"role": "user", "content": merged})
                 # Reset iteration counter so injected tasks (e.g. next kanban task in
                 # autopilot mode) each get a fresh budget instead of sharing the counter

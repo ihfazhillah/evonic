@@ -656,6 +656,8 @@ def _reconstruct_llm_messages(entries: List[dict],
             _pending_reasoning = ''  # reasoning before a user message is irrelevant
             _pending_tool_ids = []
             msg: Dict[str, Any] = {'role': 'user', 'content': content}
+            if entry.get('ts'):
+                msg['_ts'] = entry['ts']  # send time, for apply_message_stamps
             _meta = entry.get('metadata') or {}
             img = _meta.get('image_url')
             if img:
@@ -701,7 +703,10 @@ def _reconstruct_llm_messages(entries: List[dict],
                 continue
             # System injections were sent as user messages to the LLM
             _pending_tool_ids = []
-            messages.append({'role': 'user', 'content': content})
+            _sys_msg: Dict[str, Any] = {'role': 'user', 'content': content}
+            if entry.get('ts'):
+                _sys_msg['_ts'] = entry['ts']
+            messages.append(_sys_msg)
             i += 1
 
         elif etype == 'tool_call':

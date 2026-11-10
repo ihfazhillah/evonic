@@ -2273,7 +2273,8 @@ class AgentRuntime:
             _used_prefetch = True
             _logger.debug("Turn prefetch HIT for session %s — skipping context build", ctx.session_id)
         else:
-            system_prompt = _ctx.build_system_prompt(agent, injected_system_vars=agent.get('injected_system_vars'))
+            system_prompt = _ctx.build_system_prompt(agent, injected_system_vars=agent.get('injected_system_vars'),
+                                                      message_stamps=True)
             tools = _ctx.build_tools(agent, channel_id=ctx.channel_id)
             _used_prefetch = False
             messages = [{"role": "system", "content": system_prompt}]
@@ -2383,6 +2384,8 @@ class AgentRuntime:
                 # was saved and already includes it as the last message.
                 if not messages or messages[-1].get('role') != 'user' or messages[-1].get('content') != _cur_content:
                     _cur_msg: Dict[str, Any] = {'role': 'user', 'content': _cur_content}
+                    if _cur_user.get('ts'):
+                        _cur_msg['_ts'] = _cur_user['ts']
                     _cur_meta = (_cur_user.get('metadata') or {})
                     _img = _cur_meta.get('image_url')
                     if _img:
@@ -2891,6 +2894,10 @@ class AgentRuntime:
         _apply_wrapper_prefix(messages, _should_wrap_user_message(agent),
                               is_stale=is_stale, stale_threshold=stale_threshold,
                               loaded_skills_count=len(self._session_skill_tools.get(ctx.session_id, {})))
+
+        # Stamp user messages with their send time (replaces the clock in the
+        # system prompt; see context.apply_message_stamps).
+        _ctx.apply_message_stamps(messages, bool(agent.get('inject_datetime')))
 
         # Sub-agents run delegated tasks with plan/approval disabled (see force-execute
         # above). Tell the LLM explicitly so it doesn't emit a plan and stop.

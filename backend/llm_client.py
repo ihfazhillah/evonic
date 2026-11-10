@@ -1109,7 +1109,9 @@ class LLMClient:
         )
 
         for msg in provider_messages:
-            new_msg = msg.copy()
+            # Keys starting with "_" are Evonic-internal annotations (e.g. the
+            # ``_ts`` send time); they never go to the provider.
+            new_msg = {k: v for k, v in msg.items() if not str(k).startswith("_")}
             if isinstance(new_msg.get("content"), str):
                 new_msg["content"] = normalize_llm_text(new_msg["content"])
             if not thinking_injected and is_gemma4 and enable_thinking:

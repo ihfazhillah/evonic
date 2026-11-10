@@ -23,6 +23,46 @@ _logger = logging.getLogger(__name__)
 # prompt to keep the prompt cache stable, so keep the two in sync.
 DATETIME_LINE_PREFIX = "Current date/time: "
 
+# With ``inject_datetime`` on, the main agent turn stamps every user message with
+# the time it was sent instead of putting the current time in the system prompt.
+# A stamp is derived from the stored send time, so it never changes once written
+# and the prompt cache keeps the whole history; the newest stamp is "now".
+_STAMP_TZ = timezone(timedelta(hours=7))
+MESSAGE_STAMP_NOTE = (
+    "Each user message starts with the time it was sent, e.g. "
+    "[Tue 2026-11-10 13:05 WIB]. The newest stamp is the current time."
+)
+
+
+def message_stamp(ts_ms: Optional[float] = None) -> str:
+    """``[Tue 2026-11-10 13:05 WIB]`` for a send time in epoch milliseconds."""
+    moment = (datetime.fromtimestamp(ts_ms / 1000, _STAMP_TZ) if ts_ms
+              else datetime.now(_STAMP_TZ))
+    return moment.strftime("[%a %Y-%m-%d %H:%M WIB]")
+
+
+def apply_message_stamps(messages: List[Dict[str, Any]], enabled: bool) -> None:
+    """Prefix each user message carrying a ``_ts`` with its send time.
+
+    The ``_ts`` annotation is always removed, so a message is stamped once.
+    """
+    for msg in messages:
+        if msg.get('role') != 'user' or '_ts' not in msg:
+            continue
+        ts = msg.pop('_ts')
+        if not enabled:
+            continue
+        stamp = message_stamp(ts) + " "
+        content = msg.get('content')
+        if isinstance(content, list):
+            part = next((p for p in content if isinstance(p, dict) and p.get('type') == 'text'), None)
+            if part is not None:
+                part['text'] = stamp + (part.get('text') or '')
+            else:
+                content.insert(0, {"type": "text", "text": stamp.strip()})
+        else:
+            msg['content'] = stamp + (content or '')
+
 _TIKTOKEN_ENCODING = None
 
 
@@ -618,7 +658,8 @@ def trail_history_kwargs(agent_id: str) -> dict:
     return {}
 
 
-def build_system_prompt(agent: Dict[str, Any], injected_system_vars: Dict[str, str] = None) -> str:
+def build_system_prompt(agent: Dict[str, Any], injected_system_vars: Dict[str, str] = None,
+                        message_stamps: bool = False) -> str:
     """Build the system prompt including tool injections and KB file listing.
 
     The static portion (SYSTEM.md, KB files, skills) is cached per-agent and
@@ -701,7 +742,11 @@ def build_system_prompt(agent: Dict[str, Any], injected_system_vars: Dict[str, s
         prompt = prompt.replace('{{date}}', now.strftime('%Y-%m-%d'))
         prompt = prompt.replace('{{day}}', now.strftime('%A'))
         # Auto-append datetime block if no inline template vars were present
-        if not has_template_vars:
+        if not has_template_vars and message_stamps:
+            # The caller stamps user messages (apply_message_stamps); keep the
+            # system prompt free of the clock so it stays cacheable.
+            prompt += f"\n\n{MESSAGE_STAMP_NOTE}"
+        elif not has_template_vars:
             prompt += (f"\n\n{DATETIME_LINE_PREFIX}{now.strftime('%A')}, "
                        f"{now.strftime('%Y-%m-%d')}, {now.strftime('%H:%M:%S')} (WIB/UTC+7)")
 
@@ -1172,7 +1217,7 @@ def get_compiled_context(agent_id: str, user_id: str = None) -> dict:
     if not agent:
         return {"system_prompt": "", "tools": [], "tokens": {"system_prompt": 0, "tool_definitions": 0, "total": 0}}
 
-    system_prompt = build_system_prompt(agent)
+    system_prompt = build_system_prompt(agent, message_stamps=True)
     tools = build_tools(agent)
 
     # Token estimates using tiktoken cl100k_base

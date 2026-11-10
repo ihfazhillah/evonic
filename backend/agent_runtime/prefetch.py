@@ -88,7 +88,7 @@ class TurnPrefetcher:
             from backend.channels.registry import channel_manager
 
             # Rebuild system prompt (may have changed since last turn)
-            fresh_system_prompt = _ctx.build_system_prompt(agent)
+            fresh_system_prompt = _ctx.build_system_prompt(agent, message_stamps=True)
 
             # Rebuild tools
             fresh_tools = _ctx.build_tools(agent, channel_id=ctx.channel_id)
