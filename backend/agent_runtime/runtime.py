@@ -2433,10 +2433,8 @@ class AgentRuntime:
             _use_jsonl = bool(_jsonl_entries) or chatlog.get_last_entry() is not None
 
             if summary_record:
-                messages.append({
-                    "role": "system",
-                    "content": f"## Prior conversation summary\n{summary_record['summary']}"
-                })
+                from backend.agent_runtime.summarizer import summary_message as _summary_message
+                messages.append(_summary_message(summary_record, agent))
 
             if _use_jsonl:
                 # Use JSONL-based context (new path)

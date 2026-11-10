@@ -275,7 +275,7 @@
     // an "inherit" field can show what it actually resolves to.
     const PLATFORM_DEFAULTS = {
         name: "", description: "", avatar_path: null,
-        enabled: 1, vision_enabled: 1, summarize_threshold: 3, summarize_tail: 5,
+        enabled: 1, vision_enabled: 1, summarize_threshold: 3, summarize_tail: 5, summarize_batch: 0,
         summarize_prompt: null, message_buffer_seconds: 2, inject_agent_id: 1,
         inject_datetime: 1, send_intermediate_responses: 1, outbound_buffer_seconds: 1.5,
         enable_agent_state: 1, sandbox_enabled: 0, attachments_enabled: 0,
@@ -314,6 +314,7 @@
         { key: "safety_checker_enabled", label: "Safety checker", kind: "bool", group: "basic" },
         { key: "summarize_threshold", label: "Summarize threshold", kind: "int", group: "advanced" },
         { key: "summarize_tail", label: "Summarize tail", kind: "int", group: "advanced" },
+        { key: "summarize_batch", label: "Summarize batch", kind: "int", group: "advanced" },
         { key: "summarize_prompt", label: "Summarize prompt", kind: "text", group: "advanced" },
         { key: "message_buffer_seconds", label: "Message buffer (s)", kind: "float", group: "advanced" },
         { key: "outbound_buffer_seconds", label: "Outbound buffer (s)", kind: "float", group: "advanced" },

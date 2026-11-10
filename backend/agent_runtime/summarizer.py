@@ -136,6 +136,32 @@ When in doubt, prefer the MOST RECENT request, decision, and outcome.
 """
 
 
+def _batch_size(agent: dict) -> int:
+    """``summarize_batch``: 0 folds history into the summary after every turn
+    (keeps the context smallest - suits local models with small windows). N > 0
+    waits until N entries beyond the tail are unsummarized and folds them at
+    once, so between summaries the history only grows at the end and providers
+    with a prompt cache can reuse it."""
+    try:
+        return max(0, int(agent.get('summarize_batch') or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def summary_message(summary_record: dict, agent: dict) -> dict:
+    """The context message carrying a session's summary.
+
+    With ``summarize_batch`` > 0 it is marked ``_late``: LLMClient then sends it
+    as the first history message instead of merging it into the system prompt,
+    so a new summary does not change the (cached) system prompt.
+    """
+    message = {"role": "system",
+               "content": f"## Prior conversation summary\n{summary_record['summary']}"}
+    if _batch_size(agent):
+        message["_late"] = True
+    return message
+
+
 def maybe_summarize(agent: dict, session_id: str,
                     summarize_guard: threading.Lock,
                     summarize_active: set,
@@ -214,6 +240,14 @@ def _do_summarize_jsonl(agent: dict, session_id: str, llm_lock: threading.Lock,
     if cut_index <= 0:
         print(f"[AgentRuntime] Summarize skipped: cut_index={cut_index}, nothing to summarize")
         return False
+
+    batch = _batch_size(agent)
+    if batch:
+        _last_ts = (summary_record.get('last_message_ts') or 0) if summary_record else 0
+        pending = sum(1 for e in all_entries[:cut_index] if e['ts'] > _last_ts)
+        if pending < batch:
+            print(f"[AgentRuntime] Summarize skipped: {pending} unsummarized entry(s) before the tail, batch is {batch}")
+            return False
 
     last_summarized_entry = all_entries[cut_index - 1]
     new_last_ts = last_summarized_entry['ts']
@@ -431,6 +465,11 @@ def _do_summarize_sqlite(agent: dict, session_id: str, llm_lock: threading.Lock,
 
     if not msgs_to_summarize:
         print(f"[AgentRuntime] Summarize skipped (sqlite): no new messages to summarize")
+        return False
+
+    batch = _batch_size(agent)
+    if batch and len(msgs_to_summarize) < batch:
+        print(f"[AgentRuntime] Summarize skipped (sqlite): {len(msgs_to_summarize)} unsummarized message(s), batch is {batch}")
         return False
 
     prompt_template = (agent.get('summarize_prompt') or DEFAULT_SUMMARIZE_PROMPT) + _ENTITY_PRESERVATION_CLAUSE + _LENGTH_CAP_CLAUSE

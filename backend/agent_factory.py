@@ -198,6 +198,7 @@ DEFAULTS: Dict[str, Any] = {
     "vision_enabled": 1,
     "summarize_threshold": 3,
     "summarize_tail": 5,
+    "summarize_batch": 0,
     "summarize_prompt": None,
     "message_buffer_seconds": 2,
     "inject_agent_id": 1,
@@ -252,7 +253,7 @@ BOOLEAN_FIELDS = frozenset({
     "enable_cmp", "always_execute", "ask_user_enabled",
 })
 
-INTEGER_FIELDS = frozenset({"summarize_threshold", "summarize_tail", "attachment_max_size_mb"})
+INTEGER_FIELDS = frozenset({"summarize_threshold", "summarize_tail", "summarize_batch", "attachment_max_size_mb"})
 
 FLOAT_FIELDS = frozenset({"message_buffer_seconds", "outbound_buffer_seconds"})
 

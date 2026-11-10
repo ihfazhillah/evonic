@@ -379,6 +379,7 @@ class SchemaMixin:
             for col, defn in [
                 ("summarize_threshold", "INTEGER DEFAULT 3"),
                 ("summarize_tail", "INTEGER DEFAULT 5"),
+                ("summarize_batch", "INTEGER DEFAULT 0"),
                 ("summarize_prompt", "TEXT"),
                 ("message_buffer_seconds", "REAL DEFAULT 2"),
                 ("inject_agent_id", "BOOLEAN DEFAULT 1"),

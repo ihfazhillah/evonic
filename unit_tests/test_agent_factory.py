@@ -58,6 +58,7 @@ FULL_SPEC_VALUES = {
     "vision_enabled": 0,
     "summarize_threshold": 7,
     "summarize_tail": 9,
+    "summarize_batch": 20,
     "summarize_prompt": "Summarize in five words.",
     "message_buffer_seconds": 4.5,
     "inject_agent_id": 0,

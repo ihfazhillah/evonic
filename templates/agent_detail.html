@@ -1726,6 +1726,13 @@ html.dark #tab-general { --gs-line: rgb(148 163 184 / .22); --gs-surface: rgb(14
                             </div>
                             <div class="adv-item adv-row" data-adv-item>
 <div>
+                        <label class="block mb-1 text-gray-600 dark:text-gray-300 text-sm font-medium">Summarize Batch</label>
+                        <input type="number" id="agent-summarize-batch" min="0" value="{{ agent.summarize_batch if agent.summarize_batch is not none else 0 }}" class="w-32 p-2.5 border border-gray-300 rounded-md text-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/10">
+                        <p class="text-xs text-gray-400 mt-1">0 = summarize after every turn (smallest context; best for local models). N &gt; 0 = wait until N messages beyond the raw tail are unsummarized, then summarize them at once, and keep the summary out of the system prompt. Lets providers with a prompt cache (Claude, OpenCode, DeepSeek) reuse the history; try 20.</p>
+                    </div>
+                            </div>
+                            <div class="adv-item adv-row" data-adv-item>
+<div>
                         <label class="block mb-1 text-gray-600 dark:text-gray-300 text-sm font-medium">Memory Engine</label>
                         <select id="agent-memory-engine" data-ev-combobox class="w-full p-2.5 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200 rounded-md text-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/10">
                             <option value="" {{ 'selected' if not agent.memory_engine else '' }}>Default (global setting)</option>
@@ -4197,6 +4204,7 @@ const AgentAutoSave = {
         { id: 'agent-workplace-id', key: 'workplace_id', type: 'selnull' },
         { id: 'agent-summarize-threshold', key: 'summarize_threshold', type: 'int', def: 0 },
         { id: 'agent-summarize-tail', key: 'summarize_tail', type: 'int', def: 5 },
+        { id: 'agent-summarize-batch', key: 'summarize_batch', type: 'int', def: 0 },
         { id: 'agent-buffer-seconds', key: 'message_buffer_seconds', type: 'float' },
         { id: 'agent-send-intermediate', key: 'send_intermediate_responses', type: 'bool' },
         { id: 'agent-state-enabled', key: 'enable_agent_state', type: 'bool' },

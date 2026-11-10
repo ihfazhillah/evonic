@@ -65,7 +65,8 @@ def _normalize_system_messages(
     any system-role message after the conversation begins.
 
     The leading run of system messages is merged into one system message at
-    index 0. A system message that appears later in the conversation (Agent
+    index 0 (a system message marked ``_late`` ends that run). A system
+    message that appears later in the conversation (Agent
     State, skill instructions, background-job notes, ...) is sent where it
     is, as user-role text prefixed with ``[System]``: merged into the user
     message right before it, or as its own user message, and moved after a
@@ -79,7 +80,8 @@ def _normalize_system_messages(
     """
     copied_messages = [message.copy() for message in messages]
     lead = 0
-    while lead < len(copied_messages) and copied_messages[lead].get("role") == "system":
+    while (lead < len(copied_messages) and copied_messages[lead].get("role") == "system"
+           and not copied_messages[lead].get("_late")):
         lead += 1
 
     result: List[Dict[str, Any]] = []

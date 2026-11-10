@@ -211,10 +211,8 @@ class TurnPrefetcher:
             fresh_messages = [{"role": "system", "content": fresh_system_prompt}]
 
             if summary_record:
-                fresh_messages.append({
-                    "role": "system",
-                    "content": f"## Prior conversation summary\n{summary_record['summary']}"
-                })
+                from backend.agent_runtime.summarizer import summary_message as _summary_message
+                fresh_messages.append(_summary_message(summary_record, agent))
 
             # CMP offload: scope history to the active path's segments via the
             # SAME shared builder the runtime uses (prefetch assumes the next
