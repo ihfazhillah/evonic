@@ -180,6 +180,31 @@ class TestToolPruningProtectsEagerSkillTools(unittest.TestCase):
         # calculator (non-essential, zero calls) SHOULD be pruned — token optimization retained.
         self.assertNotIn('calculator', last_tools)
 
+    def test_tool_list_is_stable_when_pruning_is_off(self):
+        """Default (AGENT_TOOL_PRUNING off): every call sends the same tool list,
+        so the provider's prompt cache survives the whole turn."""
+        tool_defs = [
+            {'type': 'function', 'function': {'name': 'bash'}},
+            {'type': 'function', 'function': {'name': 'calculator'}},
+        ]
+        llm = MagicMock()
+        llm.chat_completion.side_effect = [
+            _tool_call('bash', 'c1'), _tool_call('bash', 'c2'),
+            _tool_call('bash', 'c3'), _tool_call('bash', 'c4'),
+            _ok('Final answer'),
+        ]
+        messages = [{'role': 'system', 'content': 'sys'}, {'role': 'user', 'content': 'go'}]
+        with patch.object(_llm_loop_mod, 'AGENT_TOOL_PRUNING', False):
+            result, _, _ = self._run_tool_loop(llm, messages, 'sess-prune-off', tool_defs)
+        self.assertIn('Final answer', str(result))
+        tools_seen = [
+            [t['function']['name'] for t in c.kwargs['tools']]
+            for c in llm.chat_completion.call_args_list
+            if (c.kwargs or {}).get('tools') is not None
+        ]
+        self.assertGreaterEqual(len(tools_seen), 4)
+        self.assertTrue(all(names == ['bash', 'calculator'] for names in tools_seen), tools_seen)
+
     def test_assigned_vision_and_media_tools_survive_pruning_after_threshold(self):
         """Assigned attachment tools remain available until the agent can use them."""
         tool_defs = [
@@ -220,3 +245,16 @@ class TestToolPruningProtectsEagerSkillTools(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+# Tool pruning is opt-in (config.AGENT_TOOL_PRUNING, off by default). This module
+# exercises the pruning path, so turn it on for its tests.
+def setup_module(module):
+    import backend.agent_runtime.llm_loop as _loop
+    module._saved_tool_pruning = _loop.AGENT_TOOL_PRUNING
+    _loop.AGENT_TOOL_PRUNING = True
+
+
+def teardown_module(module):
+    import backend.agent_runtime.llm_loop as _loop
+    _loop.AGENT_TOOL_PRUNING = module._saved_tool_pruning

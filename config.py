@@ -351,6 +351,11 @@ ACTIVE_CONTEXT_RECENT_GROUPS = _get_env_int(
     "ACTIVE_CONTEXT_RECENT_GROUPS", 2, min_val=0, max_val=100)
 ACTIVE_CONTEXT_RECEIPT_MAX_CHARS = _get_env_int(
     "ACTIVE_CONTEXT_RECEIPT_MAX_CHARS", 4000, min_val=128, max_val=100_000)
+# Drop never-called tools from the request after a few iterations of a turn.
+# Off by default: the tool list is the very start of the request, so pruning it
+# (and restoring it on the next turn) made providers re-read the whole prompt
+# without the cache, which costs far more than the few schemas it saved.
+AGENT_TOOL_PRUNING = _get_env_bool("AGENT_TOOL_PRUNING", False)
 # Hard request-wide preflight. Shadow/canary measure only; enforced refuses an
 # over-budget provider call after deterministic reductions are exhausted.
 REQUEST_BUDGET_MODE = os.getenv("REQUEST_BUDGET_MODE", "enforced").strip().lower()

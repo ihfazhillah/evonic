@@ -385,6 +385,7 @@ from config import (AGENT_MAX_TOOL_ITERATIONS as MAX_TOOL_ITERATIONS,
                     ACTIVE_CONTEXT_CAPACITY_PERCENT,
                     ACTIVE_CONTEXT_RECENT_GROUPS,
                     ACTIVE_CONTEXT_RECEIPT_MAX_CHARS,
+                    AGENT_TOOL_PRUNING,
                     REQUEST_BUDGET_MODE,
                     REQUEST_BUDGET_SAFETY_MARGIN)
 
@@ -684,6 +685,8 @@ def run_tool_loop(agent: Dict[str, Any],
     from backend.agent_runtime.context_log import ContextLog
     _context_log = ContextLog()
     _context_sections_ever: Dict[str, Optional[str]] = {}
+    # skill id -> tool names unloaded during this turn (schemas kept, calls refused)
+    _unloaded_skill_fns: Dict[str, List[str]] = {}
     _loaded_lazy_skills: dict = {
         sk_id: [td.get('function', {}).get('name', '') for td in tds]
         for sk_id, tds in session_skill_tools.get(session_id, {}).items()
@@ -1207,6 +1210,12 @@ def run_tool_loop(agent: Dict[str, Any],
                 update_tasks_available='update_tasks' in _available_tool_names)
         for sk_id, sk_content in _skill_system_mds.items():
             _context_sections[f'skill:{sk_id}'] = f"## Skill Context: {sk_id}\n\n{sk_content}"
+        for sk_id, fns in _unloaded_skill_fns.items():
+            if sk_id in _loaded_lazy_skills or not fns:
+                continue  # loaded again
+            _context_sections[f'unloaded:{sk_id}'] = (
+                f"Skill `{sk_id}` is unloaded. Its tools are no longer available; "
+                f"do not call them: {', '.join(fns)}.")
         _context_log.sync(messages, _context_sections, removed_text={
             key: f"## Skill Context: {key[len('skill:'):]}\n\n(unloaded - ignore its earlier instructions)"
             for key in _context_sections_ever if key.startswith('skill:')})
@@ -1251,7 +1260,10 @@ def run_tool_loop(agent: Dict[str, Any],
         from backend.agent_runtime.active_context import (
             ActiveContextProjection, project_active_context, resolve_soft_token_threshold)
         from backend.llm_usage_events import estimate_context_tokens
-        _effective_tools = _prune_tools(tools, _iteration) if tools else None
+        # Pruning is opt-in (AGENT_TOOL_PRUNING): a stable tool list keeps the
+        # provider's prompt cache for the whole request.
+        _effective_tools = ((_prune_tools(tools, _iteration) if AGENT_TOOL_PRUNING else tools)
+                            if tools else None)
         _active_context_threshold = resolve_soft_token_threshold(
             ACTIVE_CONTEXT_SOFT_TOKENS,
             (agent_model_config or {}).get('context_window'),
@@ -2894,9 +2906,15 @@ def run_tool_loop(agent: Dict[str, Any],
                 injected_fns = []
                 for td in injected:
                     fn = td.get('function', {}).get('name', '')
-                    if fn and not any(t.get('function', {}).get('name') == fn for t in tools):
+                    if not fn:
+                        continue
+                    if not any(t.get('function', {}).get('name') == fn for t in tools):
                         tools.append({"type": "function", "function": td['function']})
                         injected_fns.append(fn)
+                    elif fn in _unloaded_skill_fns.get(loaded_sid, ()):
+                        # Reloaded in the same turn: the schema never left the list.
+                        injected_fns.append(fn)
+                _unloaded_skill_fns.pop(loaded_sid, None)
                 if loaded_sid and injected_fns:
                     _loaded_lazy_skills[loaded_sid] = injected_fns
                     session_skill_tools.setdefault(session_id, {})[loaded_sid] = [
@@ -2929,7 +2947,12 @@ def run_tool_loop(agent: Dict[str, Any],
                 fns_to_remove = set()
                 if unload_sid in _loaded_lazy_skills:
                     fns_to_remove = set(_loaded_lazy_skills.pop(unload_sid))
-                    tools[:] = [t for t in tools if t.get('function', {}).get('name', '') not in fns_to_remove]
+                    # The schemas stay in this turn's tool list (a changing list
+                    # invalidates the provider's prompt cache from the first
+                    # token); the tools are deauthorized below and the model is
+                    # told through the context log. The next turn rebuilds the
+                    # list without them.
+                    _unloaded_skill_fns[unload_sid] = sorted(fns_to_remove)
                     session_skill_tools.get(session_id, {}).pop(unload_sid, None)
                     # Remove unloaded tool names from available set
                     _available_tool_names -= fns_to_remove

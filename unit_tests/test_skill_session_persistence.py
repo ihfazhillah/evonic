@@ -346,6 +346,41 @@ class TestLazySkillToolsSurvivePruning:
         assert 'unused_tool' not in captured_tool_names[3]
 
 
+class TestUnloadKeepsToolListStable:
+    """unload_skill mid-turn: schemas stay in the list (prompt cache), calls are
+    refused, and the model is told through the context log."""
+
+    def test_unloaded_tools_stay_listed_and_are_announced(self, rt):
+        rt._session_skill_tools[SESSION_ID] = {SKILL_ID: list(SKILL_TOOLS)}
+        rt._session_skill_mds[SESSION_ID] = {SKILL_ID: SKILL_SYSTEM_MD}
+        calls = []
+        responses = iter([_llm_tool_call('unload_skill'), _llm_text()])
+
+        def capture(*args, **kwargs):
+            calls.append({
+                'tools': [t.get('function', {}).get('name') for t in kwargs.get('tools') or []],
+                'messages': [dict(m) for m in kwargs.get('messages') or []],
+            })
+            return next(responses)
+
+        rt._mock_llm.chat_completion.side_effect = capture
+        rt._mock_tr.get_builtin_executor.return_value = _unload_skill_executor()
+        agent = {'id': AGENT_ID}
+        ctx = {'id': AGENT_ID, 'user_id': 'u', 'channel_id': None,
+               'session_id': SESSION_ID, 'assigned_tool_ids': [], 'is_super': False}
+        rt._run_tool_loop(agent, ctx, [{'role': 'user', 'content': 'hi'}], [], SESSION_ID)
+
+        assert len(calls) == 2
+        assert calls[0]['tools'] == calls[1]['tools']
+        assert 'skill_tool_a' in calls[1]['tools']
+        # Earlier messages are untouched; the change is appended at the end.
+        assert calls[1]['messages'][:len(calls[0]['messages'])] == calls[0]['messages']
+        notes = [m['content'] for m in calls[1]['messages'][len(calls[0]['messages']):]
+                 if m.get('role') == 'system']
+        assert any('is unloaded' in n and 'skill_tool_a' in n for n in notes), notes
+        assert SKILL_ID not in rt._session_skill_tools.get(SESSION_ID, {})
+
+
 class TestUnloadSkillClearsSessionState:
     """unload_skill → skill removed from session dicts."""
 
@@ -413,3 +448,16 @@ class TestClearSessionRemovesSkillState:
             mock_db.clear_session.return_value = None
             rt.clear_session(AGENT_ID, 'user-1')
         assert 'sess-other' in rt._session_skill_mds
+
+
+# Tool pruning is opt-in (config.AGENT_TOOL_PRUNING, off by default). This module
+# exercises the pruning path, so turn it on for its tests.
+def setup_module(module):
+    import backend.agent_runtime.llm_loop as _loop
+    module._saved_tool_pruning = _loop.AGENT_TOOL_PRUNING
+    _loop.AGENT_TOOL_PRUNING = True
+
+
+def teardown_module(module):
+    import backend.agent_runtime.llm_loop as _loop
+    _loop.AGENT_TOOL_PRUNING = module._saved_tool_pruning

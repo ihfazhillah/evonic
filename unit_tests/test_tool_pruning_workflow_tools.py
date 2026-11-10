@@ -220,3 +220,16 @@ class TestToolPruningProtectsWorkflowTools(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+# Tool pruning is opt-in (config.AGENT_TOOL_PRUNING, off by default). This module
+# exercises the pruning path, so turn it on for its tests.
+def setup_module(module):
+    import backend.agent_runtime.llm_loop as _loop
+    module._saved_tool_pruning = _loop.AGENT_TOOL_PRUNING
+    _loop.AGENT_TOOL_PRUNING = True
+
+
+def teardown_module(module):
+    import backend.agent_runtime.llm_loop as _loop
+    _loop.AGENT_TOOL_PRUNING = module._saved_tool_pruning
