@@ -908,6 +908,22 @@ def _on_final_answer(data: dict) -> None:
 
     report_to_channel_id = meta.get('report_to_channel_id') or None
     session_id_from_meta = meta.get('session_id')
+    # Chained delegation (X -> A -> B) carries X's origin session in the
+    # metadata. That session belongs to X, not to A, so reusing it for the
+    # B -> A reply is rejected by notify_agent (session_owner_mismatch) and
+    # the reply is silently lost. Only reuse the session when A owns it.
+    if session_id_from_meta:
+        try:
+            _owner = (db.get_session_with_details(session_id_from_meta) or {}).get('agent_id')
+        except Exception:
+            _owner = None
+        if _owner != sender_id:
+            _logger.info(
+                "Auto-forward: origin session '%s' is owned by '%s', not '%s'; "
+                "routing reply via report_to_id instead.",
+                session_id_from_meta, _owner or 'unknown', sender_id,
+            )
+            session_id_from_meta = None
     original_depth = meta.get('agent_message_depth', 0)
     subagent_user_direct = meta.get('subagent_user_direct', False)
 

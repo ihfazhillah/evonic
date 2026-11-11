@@ -1032,17 +1032,47 @@ class TestOnFinalAnswer(unittest.TestCase):
             'backend.tools.agent_messaging.db.get_agent',
             return_value=target_agent,
         ), mock.patch(
+            'backend.tools.agent_messaging.db.get_session_with_details',
+            return_value={'agent_id': 'agent_a'},
+        ), mock.patch(
             'backend.agent_runtime.notifier.notify_agent',
-            return_value={
-                'success': True,
-                'session_id': 'web-fallback',
-                'route': 'web_fallback',
-                'fallback_reason': 'inactive_channel',
-            },
+            return_value={'success': True, 'session_id': 'origin-session'},
         ) as mock_notify:
             self._call(self._build_data(answer='Done!'))
 
         self.assertEqual(mock_notify.call_args.kwargs.get('session_id'), 'origin-session')
+
+    def test_chained_delegation_drops_foreign_origin_session(self):
+        """X -> A -> B: B's reply to A must not reuse X's origin session."""
+        meta = {
+            'from_agent_id': 'agent_a',
+            'report_to_id': 'user_123',
+            'session_id': 'x-owned-session',
+            'agent_message_depth': 2,
+        }
+        target_agent = _make_target_agent(agent_id='agent_b', name='Agent B')
+        with mock.patch(
+            'backend.tools.agent_messaging.db.get_latest_agent_request_metadata',
+            return_value=meta,
+        ), mock.patch(
+            'backend.tools.agent_messaging.db.get_agent',
+            return_value=target_agent,
+        ), mock.patch(
+            'backend.tools.agent_messaging.db.get_session_with_details',
+            return_value={'agent_id': 'agent_x'},
+        ), mock.patch(
+            'backend.tools.agent_messaging._has_live_user_escalation',
+            return_value=False,
+        ), mock.patch(
+            'backend.agent_runtime.notifier.notify_agent',
+            return_value={'success': True, 'session_id': 'a-session'},
+        ) as mock_notify:
+            self._call(self._build_data(answer='Pilot done'))
+
+        mock_notify.assert_called_once()
+        self.assertNotIn('session_id', mock_notify.call_args.kwargs)
+        self.assertEqual(mock_notify.call_args.kwargs.get('agent_id'), 'agent_a')
+        self.assertEqual(mock_notify.call_args.kwargs.get('external_user_id'), 'user_123')
 
     def test_depth_preserved_in_forwarded_metadata(self):
         """_on_final_answer preserves agent_message_depth from original message in forwarded metadata."""
@@ -1172,6 +1202,14 @@ class TestOnFinalAnswerEscalationSuppression(unittest.TestCase):
         'session_id': 'human-session',
         'agent_message_depth': 1,
     }
+
+    def setUp(self):
+        patcher = mock.patch(
+            'backend.tools.agent_messaging.db.get_session_with_details',
+            return_value={'agent_id': 'agent_a'},
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _call(self, answer='Task done!'):
         from backend.tools.agent_messaging import _on_final_answer
