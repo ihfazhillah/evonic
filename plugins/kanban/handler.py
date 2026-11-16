@@ -132,6 +132,24 @@ RE_DONE = re.compile(
     r'work (is |has been )?(complete|done|finished))(\b|$)',
     re.IGNORECASE,
 )
+# Negated or partial completion ("belum selesai", "selesai tahap 1", "not finished")
+RE_NOT_DONE = re.compile(
+    r'\b(belum|tidak|bukan|not|isn\'t|hasn\'t|never)\s+(\w+\s+)?(selesai|beres|done|complete|completed|finished)\b|'
+    r'\b(selesai|completed|finished)\s+(tahap|step|langkah|phase|fase|sebagian)\b|'
+    r'\btandai\s+done\b|\bsalah picu\b',
+    re.IGNORECASE,
+)
+
+
+def _has_active_monitor(agent_id: str) -> bool:
+    """True while the agent waits on an attached monitor (long-running job)."""
+    try:
+        from backend.agent_runtime.monitors import list_for_session
+        return bool(list_for_session(agent_id, ''))
+    except Exception:
+        return False
+
+
 # Patterns that indicate the agent is generating a plan or requesting approval
 RE_PLAN = re.compile(
     r'(rencana|plan|rencanakan|save_plan|set_mode|'
@@ -2324,15 +2342,19 @@ def _message_interceptor(agent_id: str, content: str, messages: list):
         return None
 
     # ── done reminder: LLM text indicates task is complete ───────────────────
-    if content and RE_DONE.search(content):
-        return {
-            'inject': (
-                f"[SYSTEM REMINDER] You indicated the work is done. You MUST:\n"
-                f"1. Call kanban_update_status(task_id='{task_id}', status='done')\n"
-                f"2. Call state('kanban:finish', {{'task_id': '{task_id}'}})\n"
-                f"Do this NOW before sending your final response."
-            )
-        }
+    _waiting = _has_active_monitor(agent_id)
+    if content and not _waiting and RE_DONE.search(content) and not RE_NOT_DONE.search(content):
+        _done_reminder = (
+            f"[SYSTEM REMINDER] You indicated the work is done. You MUST:\n"
+            f"1. Call kanban_update_status(task_id='{task_id}', status='done')\n"
+            f"2. Call state('kanban:finish', {{'task_id': '{task_id}'}})\n"
+            f"Do this NOW before sending your final response."
+        )
+        # Dedup: inject at most once per loop, otherwise a reply that merely
+        # mentions "selesai" re-triggers the reminder on every iteration.
+        if not any(m.get('role') == 'user' and m.get('content') == _done_reminder
+                   for m in messages):
+            return {'inject': _done_reminder}
 
     # ── autopilot=ON active: detect plan generation and nudge ──
     _autopilot_active = _is_autopilot(agent_id)
@@ -2349,7 +2371,7 @@ def _message_interceptor(agent_id: str, content: str, messages: list):
     # -- stall guard: final answer without tool calls while task is active --
     # Agents tend to end a turn with a plan or status report ("next: build, test")
     # instead of executing. Push them back into the loop, capped per turn.
-    if not just_called and content and not RE_STALL_EXIT.search(content):
+    if not just_called and content and not _waiting and not RE_STALL_EXIT.search(content):
         _stall_nudge = (
             f"[SYSTEM REMINDER] Task #{task_id} is still in-progress and you ended your reply "
             f"without any tool call. If unfinished steps remain, execute the next one NOW with a "
