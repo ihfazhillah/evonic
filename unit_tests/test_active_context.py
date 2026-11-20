@@ -354,3 +354,15 @@ def test_sticky_state_invalidated_when_history_changes():
     res = project_active_context(short, mode="enforced", soft_token_threshold=20000,
                                  target_tokens=10000, sticky_state=first.sticky_state)
     assert not res.applied and res.sticky_state is None
+
+
+def test_sticky_cut_uses_provider_signal_when_local_under_counts():
+    # Local estimate below the target, provider far above the threshold:
+    # the cut must still choose groups instead of reporting none eligible.
+    msgs = _sticky_history(50)
+    local = project_active_context(msgs, mode="enforced", soft_token_threshold=10**9).canonical_tokens
+    res = project_active_context(msgs, mode="enforced", soft_token_threshold=local * 2,
+                                 target_tokens=local + 1000,
+                                 provider_prompt_tokens=local * 3)
+    assert not res.no_eligible_groups
+    assert res.applied and res.recut and res.compacted_groups > 0

@@ -551,14 +551,19 @@ def project_active_context(
             # Cut once, oldest first, down to the target instead of everything
             # behind the frontier, so the next calls can reuse this cut.
             target = max(0, int(target_tokens))
-            remaining = canonical_tokens
+            # Count down from the usage signal (provider figure when larger):
+            # the local estimate can under-count by 2-3x, which would stop the
+            # loop before choosing any group. Scale each group's local estimate
+            # by the same provider/local ratio.
+            remaining = usage_signal
+            ratio = (usage_signal / canonical_tokens) if canonical_tokens > 0 else 1.0
             chosen = []
             for group in compactable:
                 if remaining <= target:
                     break
                 chosen.append(group)
                 remaining -= estimate_context_tokens(
-                    [group.assistant, *group.results], None)
+                    [group.assistant, *group.results], None) * ratio
             compactable = chosen
         compact_starts = {group.start for group in compactable}
         if not compactable:
