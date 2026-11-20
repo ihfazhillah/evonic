@@ -8,6 +8,7 @@ Shadow mode measures the projection; enforced mode sends the validated projectio
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -87,6 +88,11 @@ class ActiveContextProjection:
     usage_signal: int = 0
     trigger_source: Optional[str] = None
     no_eligible_groups: bool = False
+    # Sticky compaction: the cut point persisted by the caller between calls so
+    # the projected prefix stays byte-identical (prompt cache) until the upper
+    # threshold is crossed again.  ``recut`` marks a freshly computed cut.
+    sticky_state: Optional[Dict[str, Any]] = None
+    recut: bool = False
 
     @property
     def saved_tokens(self) -> int:
@@ -108,6 +114,7 @@ class ActiveContextProjection:
             "usage_signal": self.usage_signal,
             "trigger_source": self.trigger_source,
             "no_eligible_groups": self.no_eligible_groups,
+            "recut": self.recut,
         }
 
 
@@ -379,6 +386,45 @@ def _bounded_ledger(entries: Sequence[str], max_chars: int) -> str:
     return header + (("\n" + "\n".join(kept)) if kept else "")
 
 
+def _group_hash(group: _ToolGroup) -> str:
+    payload = json.dumps([group.assistant, list(group.results)], sort_keys=True,
+                         default=str, ensure_ascii=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _build_projection(canonical_copy, groups, compact_starts, ledger):
+    by_start = {group.start: group for group in groups}
+    projected: List[Dict[str, Any]] = []
+    ledger_inserted = False
+    i = 0
+    while i < len(canonical_copy):
+        group = by_start.get(i)
+        if group and i in compact_starts:
+            if not ledger_inserted:
+                projected.append({"role": "system", "content": ledger})
+                ledger_inserted = True
+            i = group.end
+            continue
+        projected.append(copy.deepcopy(canonical_copy[i]))
+        i += 1
+    validate_tool_pairs(projected, allow_unresolved=True)
+    return projected
+
+
+def _valid_sticky(state: Any, groups: Sequence[_ToolGroup]) -> bool:
+    if not isinstance(state, dict):
+        return False
+    starts, hashes, ledger = state.get("starts"), state.get("hashes"), state.get("ledger")
+    if not starts or not isinstance(ledger, str) or len(starts) != len(hashes or ()):
+        return False
+    by_start = {group.start: group for group in groups}
+    for start, digest in zip(starts, hashes):
+        group = by_start.get(start)
+        if group is None or _group_hash(group) != digest:
+            return False
+    return True
+
+
 def project_active_context(
     canonical_messages: Sequence[Dict[str, Any]],
     tools: Optional[Sequence[Dict[str, Any]]] = None,
@@ -388,6 +434,8 @@ def project_active_context(
     receipt_max_chars: int = 4000,
     soft_token_threshold: int = 12000,
     provider_prompt_tokens: Optional[int] = None,
+    target_tokens: Optional[int] = None,
+    sticky_state: Optional[Dict[str, Any]] = None,
 ) -> ActiveContextProjection:
     """Build a deterministic bounded projection, failing open on every error.
 
@@ -453,6 +501,37 @@ def project_active_context(
         trigger_source=trigger_source,
         no_eligible_groups=False,
     )
+    sticky_on = target_tokens is not None
+    if sticky_on and normalized_mode != "off" and sticky_state:
+        try:
+            validate_tool_pairs(canonical_copy, allow_unresolved=True)
+            groups = _collect_groups(canonical_copy)
+            if _valid_sticky(sticky_state, groups):
+                starts = set(sticky_state["starts"])
+                ledger = sticky_state["ledger"]
+                projected = _build_projection(canonical_copy, groups, starts, ledger)
+                projected_tokens = estimate_context_tokens(projected, list(tools or []))
+                # The provider figure right after a recut still describes the
+                # pre-cut request, so it is ignored once.
+                fresh = bool(sticky_state.get("fresh"))
+                reuse_signal = max(projected_tokens, 0 if fresh else provider_tokens)
+                if reuse_signal < threshold:
+                    kept = dict(sticky_state, fresh=False)
+                    return ActiveContextProjection(
+                        messages=projected, mode=normalized_mode, applied=True,
+                        failed_open=False, error=None, canonical_tokens=canonical_tokens,
+                        projected_tokens=projected_tokens,
+                        receipt_tokens=estimate_tokens(ledger),
+                        completed_groups=len(groups), compacted_groups=len(starts),
+                        retained_groups=len(groups) - len(starts),
+                        provider_prompt_tokens=provider_tokens, usage_signal=reuse_signal,
+                        trigger_source=None, sticky_state=kept,
+                    )
+                triggered = True
+                trigger_source = trigger_source or "projected"
+                base["trigger_source"] = trigger_source
+        except Exception:
+            pass  # stale/invalid state: fall through to a fresh evaluation
     if not triggered:
         return ActiveContextProjection(
             messages=canonical_copy, applied=False, failed_open=False, error=None,
@@ -468,6 +547,19 @@ def project_active_context(
         frontier_groups = groups[-recent_count:] if recent_count else []
         frontier = {group.start for group in frontier_groups}
         compactable = [group for group in groups if group.start not in frontier and _eligible(group)]
+        if sticky_on and compactable:
+            # Cut once, oldest first, down to the target instead of everything
+            # behind the frontier, so the next calls can reuse this cut.
+            target = max(0, int(target_tokens))
+            remaining = canonical_tokens
+            chosen = []
+            for group in compactable:
+                if remaining <= target:
+                    break
+                chosen.append(group)
+                remaining -= estimate_context_tokens(
+                    [group.assistant, *group.results], None)
+            compactable = chosen
         compact_starts = {group.start for group in compactable}
         if not compactable:
             # Threshold reached but nothing eligible: the request goes out
@@ -482,22 +574,15 @@ def project_active_context(
 
         entries = [_receipt_line(groups.index(group) + 1, group) for group in compactable]
         ledger = _bounded_ledger(entries, max(128, int(receipt_max_chars)))
-        by_start = {group.start: group for group in groups}
-        projected: List[Dict[str, Any]] = []
-        ledger_inserted = False
-        i = 0
-        while i < len(canonical_copy):
-            group = by_start.get(i)
-            if group and i in compact_starts:
-                if not ledger_inserted:
-                    projected.append({"role": "system", "content": ledger})
-                    ledger_inserted = True
-                i = group.end
-                continue
-            projected.append(copy.deepcopy(canonical_copy[i]))
-            i += 1
-
-        validate_tool_pairs(projected, allow_unresolved=True)
+        projected = _build_projection(canonical_copy, groups, compact_starts, ledger)
+        new_state = None
+        if sticky_on:
+            new_state = {
+                "starts": [group.start for group in compactable],
+                "hashes": [_group_hash(group) for group in compactable],
+                "ledger": ledger,
+                "fresh": True,
+            }
         projected_tokens = estimate_context_tokens(projected, list(tools or []))
         return ActiveContextProjection(
             messages=projected,
@@ -514,6 +599,8 @@ def project_active_context(
             provider_prompt_tokens=provider_tokens,
             usage_signal=usage_signal,
             trigger_source=trigger_source,
+            sticky_state=new_state,
+            recut=sticky_on,
         )
     except Exception as exc:
         return ActiveContextProjection(

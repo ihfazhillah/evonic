@@ -383,6 +383,7 @@ from config import (AGENT_MAX_TOOL_ITERATIONS as MAX_TOOL_ITERATIONS,
                     ACTIVE_CONTEXT_MODE,
                     ACTIVE_CONTEXT_SOFT_TOKENS,
                     ACTIVE_CONTEXT_CAPACITY_PERCENT,
+                    ACTIVE_CONTEXT_TARGET_PERCENT,
                     ACTIVE_CONTEXT_RECENT_GROUPS,
                     ACTIVE_CONTEXT_RECEIPT_MAX_CHARS,
                     AGENT_TOOL_PRUNING,
@@ -473,6 +474,12 @@ def pop_safety_provenance(tool_result) -> dict:
         if isinstance(info, dict):
             return info
     return {}
+
+
+# Sticky active-context cut points per session (in-memory; a restart costs
+# one recompute).  Keyed by (agent_id, session_id).
+_ACTIVE_CONTEXT_STICKY: Dict[Any, Dict[str, Any]] = {}
+_ACTIVE_CONTEXT_STICKY_LOCK = threading.Lock()
 
 
 def run_tool_loop(agent: Dict[str, Any],
@@ -1269,6 +1276,16 @@ def run_tool_loop(agent: Dict[str, Any],
             (agent_model_config or {}).get('context_window'),
             ACTIVE_CONTEXT_CAPACITY_PERCENT,
         )
+        _sticky_key = (agent_id, session_id)
+        _ctx_window = (agent_model_config or {}).get('context_window')
+        _sticky_target = None
+        try:
+            if ACTIVE_CONTEXT_TARGET_PERCENT > 0 and int(_ctx_window or 0) > 0:
+                _sticky_target = int(_ctx_window) * ACTIVE_CONTEXT_TARGET_PERCENT // 100
+        except (TypeError, ValueError):
+            _sticky_target = None
+        with _ACTIVE_CONTEXT_STICKY_LOCK:
+            _sticky_prev = _ACTIVE_CONTEXT_STICKY.get(_sticky_key)
         try:
             _active_projection = project_active_context(
                 messages,
@@ -1278,6 +1295,8 @@ def run_tool_loop(agent: Dict[str, Any],
                 receipt_max_chars=ACTIVE_CONTEXT_RECEIPT_MAX_CHARS,
                 soft_token_threshold=_active_context_threshold,
                 provider_prompt_tokens=_last_provider_prompt_tokens,
+                target_tokens=_sticky_target,
+                sticky_state=_sticky_prev,
             )
         except Exception as _active_exc:
             _active_projection = ActiveContextProjection(
@@ -1289,6 +1308,18 @@ def run_tool_loop(agent: Dict[str, Any],
                 receipt_tokens=0, completed_groups=0, compacted_groups=0,
                 retained_groups=0,
             )
+        if _sticky_target is not None and not _active_projection.failed_open:
+            with _ACTIVE_CONTEXT_STICKY_LOCK:
+                if _active_projection.sticky_state:
+                    _ACTIVE_CONTEXT_STICKY[_sticky_key] = _active_projection.sticky_state
+                else:
+                    _ACTIVE_CONTEXT_STICKY.pop(_sticky_key, None)
+        if _active_projection.recut:
+            _logger.info(
+                "active_context recut session=%s mode=%s canonical=%d projected=%d groups=%d target=%s",
+                session_id, _active_projection.mode, _active_projection.canonical_tokens,
+                _active_projection.projected_tokens, _active_projection.compacted_groups,
+                _sticky_target)
         if _active_projection.failed_open:
             _logger.warning(
                 "active_context fail-open session=%s error=%s",

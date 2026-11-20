@@ -347,6 +347,11 @@ ACTIVE_CONTEXT_SOFT_TOKENS = _get_env_int(
 # tool-call groups before the request consumes this share of that capacity.
 ACTIVE_CONTEXT_CAPACITY_PERCENT = _get_env_int(
     "ACTIVE_CONTEXT_CAPACITY_PERCENT", 85, min_val=1, max_val=100)
+# Sticky compaction target: after crossing CAPACITY, trim down to this percent
+# of the window once and reuse that cut until CAPACITY is crossed again.
+# 0 disables sticky mode (legacy per-call recompute).
+ACTIVE_CONTEXT_TARGET_PERCENT = _get_env_int(
+    "ACTIVE_CONTEXT_TARGET_PERCENT", 50, min_val=0, max_val=100)
 ACTIVE_CONTEXT_RECENT_GROUPS = _get_env_int(
     "ACTIVE_CONTEXT_RECENT_GROUPS", 2, min_val=0, max_val=100)
 ACTIVE_CONTEXT_RECEIPT_MAX_CHARS = _get_env_int(

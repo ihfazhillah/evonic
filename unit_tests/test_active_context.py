@@ -313,3 +313,44 @@ def test_receipt_density_does_not_regress_against_the_previous_format():
 
     assert ledger.count("\n- #") >= previous_format.count("\n- #")
     assert "module_0.py" in ledger
+
+
+def _sticky_history(n_groups, payload_chars=4000):
+    msgs = _base_messages()
+    for k in range(n_groups):
+        msgs += _group([f"c{k}"], ["read_file"], "x" * payload_chars)
+    return msgs
+
+
+def test_sticky_cut_is_reused_byte_identical_until_threshold():
+    msgs = _sticky_history(50)
+    first = project_active_context(msgs, mode="enforced", soft_token_threshold=20000,
+                                   target_tokens=10000)
+    assert first.applied and first.recut and first.sticky_state
+    assert first.projected_tokens <= 20000
+    msgs2 = msgs + _group(["n1"], ["read_file"], "y" * 400)
+    second = project_active_context(msgs2, mode="enforced", soft_token_threshold=20000,
+                                    target_tokens=10000, sticky_state=first.sticky_state,
+                                    provider_prompt_tokens=99999)
+    assert second.applied and not second.recut
+    assert second.messages[:len(first.messages)] == first.messages
+
+
+def test_sticky_recut_when_projection_crosses_threshold_again():
+    msgs = _sticky_history(50)
+    first = project_active_context(msgs, mode="enforced", soft_token_threshold=20000,
+                                   target_tokens=10000)
+    grown = msgs + sum((_group([f"g{k}"], ["read_file"], "z" * 4000) for k in range(20)), [])
+    again = project_active_context(grown, mode="enforced", soft_token_threshold=20000,
+                                   target_tokens=10000, sticky_state=first.sticky_state)
+    assert again.recut and again.compacted_groups > first.compacted_groups
+
+
+def test_sticky_state_invalidated_when_history_changes():
+    msgs = _sticky_history(50)
+    first = project_active_context(msgs, mode="enforced", soft_token_threshold=20000,
+                                   target_tokens=10000)
+    short = _sticky_history(2, payload_chars=10)
+    res = project_active_context(short, mode="enforced", soft_token_threshold=20000,
+                                 target_tokens=10000, sticky_state=first.sticky_state)
+    assert not res.applied and res.sticky_state is None
