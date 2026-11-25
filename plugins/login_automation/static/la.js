@@ -2,11 +2,11 @@ const A='/plugin/login-automation/api/targets';let cur=null;
 const $=s=>document.querySelector(s);
 const j=async(u,o={})=>{const r=await fetch(u,{credentials:'same-origin',headers:{'Content-Type':'application/json'},...o});const d=await r.json().catch(()=>({}));if(!r.ok&&r.status!==409)throw new Error(d.error||r.status);return d;};
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-async function load(){const d=await j(A);$('#obscuraStatus').textContent=d.obscura?'Obscura terpasang':'Obscura belum terpasang: script tetap bisa dibuat, run dinonaktifkan';
- $('#targetList').innerHTML=d.targets.map(t=>`<li data-id="${t.id}" class="${t.id===cur?'on':''}"><strong>${esc(t.name)}</strong><span class="la-muted">${esc(t.username_masked)} / ${t.password_masked} · ${esc(t.last_status||'belum dijalankan')}</span></li>`).join('')||'<li class="la-muted">Belum ada target</li>';
+async function load(){const d=await j(A);$('#obscuraStatus').textContent=`Lightpanda: ${d.lightpanda?'terpasang':'belum terpasang'} · Obscura: ${d.obscura?'terpasang':'belum terpasang'}`;
+ $('#targetList').innerHTML=d.targets.map(t=>`<li data-id="${t.id}" class="${t.id===cur?'on':''}"><strong>${esc(t.name)}</strong><span class="la-muted">${esc(t.engine)}</span><span class="la-muted">${esc(t.username_masked)} / ${t.password_masked} · ${esc(t.last_status||'belum dijalankan')}</span></li>`).join('')||'<li class="la-muted">Belum ada target</li>';
  document.querySelectorAll('#targetList li[data-id]').forEach(li=>li.onclick=()=>select(+li.dataset.id));}
 async function select(id){cur=id;const d=await j(`${A}/${id}`);const f=$('#form');
- for(const k of['name','login_url','user_selector','pass_selector','submit_selector','success_url','success_check'])f[k].value=d.target[k]||'';
+ for(const k of['engine','name','login_url','user_selector','pass_selector','submit_selector','success_url','success_check'])f[k].value=d.target[k]||'';
  f.username.value='';f.password.value='';f.username.placeholder=d.target.username_masked;f.password.placeholder=d.target.password_masked;
  $('#credHint').textContent='Kosongkan untuk tetap memakai kredensial tersimpan (terenkripsi).';
  $('#formTitle').textContent='Edit: '+d.target.name;$('#delBtn').hidden=false;$('#runCard').hidden=false;$('#scriptLink').href=`${A}/${id}/script`;

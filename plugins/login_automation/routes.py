@@ -4,7 +4,22 @@ import os, shutil, subprocess, threading
 from urllib.parse import urlparse
 from flask import Blueprint, Response, jsonify, redirect, render_template, request, session
 from .db import get_db, decrypt, profile_dir
-from .script_gen import generate
+from .script_gen import generate as gen_obscura
+from .script_gen_lightpanda import generate as gen_lightpanda
+
+
+def generate(r):
+    return gen_lightpanda(r) if r["engine"] == "lightpanda" else gen_obscura(r)
+
+
+def lightpanda_bin():
+    c = [os.environ.get("LIGHTPANDA_BIN"), os.path.join(os.path.dirname(os.path.dirname(PLUGIN_DIR)), "skills", "lightpanda", "bin", "lightpanda"),
+         os.path.expanduser("~/.local/bin/lightpanda"), shutil.which("lightpanda")]
+    return next((x for x in c if x and os.path.isfile(x) and os.access(x, os.X_OK)), None)
+
+
+def engine_bin(engine):
+    return lightpanda_bin() if engine == "lightpanda" else shutil.which(os.environ.get("OBSCURA_BIN", "obscura"))
 
 PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
 P = "/plugin/login-automation"
@@ -40,7 +55,7 @@ def targets():
     db = get_db()
     if request.method == "POST":
         return jsonify({"id": db.save(request.get_json(force=True) or {})}), 201
-    return jsonify({"targets": db.list(), "obscura": bool(shutil.which(os.environ.get("OBSCURA_BIN", "obscura")))})
+    return jsonify({"targets": db.list(), "obscura": bool(engine_bin("obscura")), "lightpanda": bool(lightpanda_bin())})
 
 
 @_guard
@@ -75,8 +90,10 @@ def _execute(tid, rid, force):
            "LA_USERNAME": u, "LA_PASSWORD": p, "LA_PROFILE": profile_dir(tid), "LA_FORCE": "1" if force else "0"}
     if os.environ.get("OBSCURA_BIN"):
         env["OBSCURA_BIN"] = os.environ["OBSCURA_BIN"]
+    if r["engine"] == "lightpanda":
+        env["LIGHTPANDA_BIN"] = lightpanda_bin() or "lightpanda"
     try:
-        cp = subprocess.run(["bash", "-c", generate(r)], env=env, capture_output=True, text=True, timeout=120)
+        cp = subprocess.run(["bash", "-c", generate(r)], env=env, capture_output=True, text=True, timeout=120)  # nosec: script is generated, creds via env
         out = (cp.stdout + cp.stderr)[-4000:]
         status = "reused" if "SESSION_REUSED" in out else ("ok" if cp.returncode == 0 else "failed")
     except subprocess.TimeoutExpired:
@@ -92,9 +109,10 @@ def run(tid):
     db = get_db()
     if not db.raw(tid):
         return jsonify({"error": "not found"}), 404
-    if not shutil.which(os.environ.get("OBSCURA_BIN", "obscura")):
+    eng = db.raw(tid)["engine"]
+    if not engine_bin(eng):
         rid = db.start_run(tid)
-        db.finish_run(rid, tid, "error", "obscura binary not installed. Run skills/obscura/scripts/install.sh")
+        db.finish_run(rid, tid, "error", f"{eng} binary not installed. Run skills/{eng}/scripts/install.sh")
         return jsonify({"run_id": rid, "status": "error"}), 409
     force = bool((request.get_json(silent=True) or {}).get("force"))
     rid = db.start_run(tid)

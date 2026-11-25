@@ -10,8 +10,8 @@
 <body>
 <main class="la">
   <div class="la-head">
-    <h1>Login Automation (Obscura)</h1>
-    <p class="la-muted">Eksperimen: buat script login Obscura yang bisa dijalankan ulang, dengan sesi browser tersimpan di server.</p>
+    <h1>Login Automation</h1>
+    <p class="la-muted">Eksperimen: buat script login Lightpanda (atau Obscura) yang bisa dijalankan ulang, dengan sesi browser tersimpan di server.</p>
     <p id="obscuraStatus" class="la-badge"></p>
   </div>
   <div class="la-grid">
@@ -24,6 +24,7 @@
       <h2 id="formTitle">Target baru</h2>
       <form id="form" class="la-form" autocomplete="off">
         <div class="la-group">
+          <label>Engine<select name="engine"><option value="lightpanda">Lightpanda (disarankan)</option><option value="obscura">Obscura</option></select></label>
           <label>Nama<input name="name" required></label>
           <label>URL halaman login<input name="login_url" type="url" required placeholder="https://contoh.com/login"></label>
         </div>
@@ -47,7 +48,7 @@
             <li>Dienkripsi (Fernet, AES-128 + HMAC) sebelum disimpan, file DB mode 600.</li>
             <li>Tidak pernah dikirim balik ke browser, hanya versi tersamar.</li>
             <li>Tidak ditulis ke script, dan output run disaring dari kredensial.</li>
-            <li>Sesi/cookie disimpan per target di profil server (folder mode 700).</li>
+            <li>Sesi/cookie disimpan per target di profil server (folder mode 700, cookie jar mode 600).</li>
           </ul>
         </div>
         <div class="la-actions">

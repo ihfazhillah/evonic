@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY AUTOINCREMENT,
   target_id INTEGER NOT NULL REFERENCES targets(id) ON DELETE CASCADE, started_at REAL NOT NULL,
   finished_at REAL, status TEXT NOT NULL, output TEXT);
 """
-FIELDS = ("name", "login_url", "user_selector", "pass_selector", "submit_selector", "success_url", "success_check")
+FIELDS = ("engine", "name", "login_url", "user_selector", "pass_selector", "submit_selector", "success_url", "success_check")
 
 
 def _fernet() -> Fernet:
@@ -54,6 +54,8 @@ class LoginDB:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with self._c() as c:
             c.executescript(SCHEMA)
+            if "engine" not in [r[1] for r in c.execute("PRAGMA table_info(targets)")]:
+                c.execute("ALTER TABLE targets ADD COLUMN engine TEXT NOT NULL DEFAULT 'obscura'")
         try:
             os.chmod(path, 0o600)
         except OSError:
@@ -91,6 +93,9 @@ class LoginDB:
     def save(self, data: dict, tid: int | None = None) -> int:
         now = time.time()
         vals = {k: (data.get(k) or "").strip() for k in FIELDS}
+        vals["engine"] = vals["engine"] or "lightpanda"
+        if vals["engine"] not in ("lightpanda", "obscura"):
+            raise ValueError("engine must be lightpanda or obscura")
         for k in ("name", "login_url", "user_selector", "pass_selector", "submit_selector", "success_check"):
             if not vals[k]:
                 raise ValueError(f"{k} is required")

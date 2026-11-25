@@ -8,7 +8,7 @@
 .la-form, .la-group { display: grid; gap: 12px; }
 .la-form { gap: 16px; }
 .la-group label { display: grid; gap: 4px; font-size: 12px; color: var(--text-secondary); }
-.la-group input { padding: 8px 12px; border: 1px solid var(--border-input); border-radius: 6px; background: var(--bg-controls); color: var(--text-primary); font-size: 14px; min-width: 0; }
+.la-group input, .la-group select { padding: 8px 12px; border: 1px solid var(--border-input); border-radius: 6px; background: var(--bg-controls); color: var(--text-primary); font-size: 14px; min-width: 0; }
 .la-muted { color: var(--text-secondary); font-size: 12px; margin: 0; }
 .la-badge { margin: 0; font-size: 12px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--border-color); justify-self: start; }
 .la-safety { border: 1px solid var(--border-color); border-radius: 6px; padding: 12px; background: var(--bg-secondary); font-size: 12px; display: grid; gap: 8px; }
