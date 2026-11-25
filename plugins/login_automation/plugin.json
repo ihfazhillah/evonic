@@ -1,0 +1,11 @@
+{
+  "id": "login_automation",
+  "name": "Login Automation (Obscura)",
+  "version": "0.1.0",
+  "description": "Experimental: generate and run reusable Obscura login scripts with encrypted credentials and a persistent server-side browser profile.",
+  "author": "Evonic",
+  "category": "experimental",
+  "enabled": true,
+  "events": [],
+  "nav_items": [{"label": "Login Automation", "path": "/plugin/login-automation/"}]
+}

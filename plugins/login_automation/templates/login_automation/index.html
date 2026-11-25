@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Login Automation</title>
+<link rel="stylesheet" href="/static/css/evonic.css">
+<link rel="stylesheet" href="/plugin/login-automation/static/la.css">
+</head>
+<body>
+<main class="la">
+  <div class="la-head">
+    <h1>Login Automation (Obscura)</h1>
+    <p class="la-muted">Eksperimen: buat script login Obscura yang bisa dijalankan ulang, dengan sesi browser tersimpan di server.</p>
+    <p id="obscuraStatus" class="la-badge"></p>
+  </div>
+  <div class="la-grid">
+    <section class="la-card">
+      <h2>Target</h2>
+      <ul id="targetList" class="la-list"></ul>
+      <button id="newBtn" type="button" class="la-btn">Target baru</button>
+    </section>
+    <section class="la-card">
+      <h2 id="formTitle">Target baru</h2>
+      <form id="form" class="la-form" autocomplete="off">
+        <div class="la-group">
+          <label>Nama<input name="name" required></label>
+          <label>URL halaman login<input name="login_url" type="url" required placeholder="https://contoh.com/login"></label>
+        </div>
+        <div class="la-group">
+          <label>Selector username<input name="user_selector" required value="input[name=username]"></label>
+          <label>Selector password<input name="pass_selector" required value="input[type=password]"></label>
+          <label>Selector tombol submit<input name="submit_selector" required value="button[type=submit]"></label>
+        </div>
+        <div class="la-group">
+          <label>URL cek sukses (opsional)<input name="success_url" type="url"></label>
+          <label>Ekspresi JS sukses<input name="success_check" required value="!document.querySelector('input[type=password]')"></label>
+        </div>
+        <div class="la-group">
+          <label>Username<input name="username" autocomplete="off"></label>
+          <label>Password<input name="password" type="password" autocomplete="new-password"></label>
+          <small class="la-muted" id="credHint">Wajib diisi untuk target baru.</small>
+        </div>
+        <div class="la-safety">
+          <strong>Keamanan kredensial</strong>
+          <ul>
+            <li>Dienkripsi (Fernet, AES-128 + HMAC) sebelum disimpan, file DB mode 600.</li>
+            <li>Tidak pernah dikirim balik ke browser, hanya versi tersamar.</li>
+            <li>Tidak ditulis ke script, dan output run disaring dari kredensial.</li>
+            <li>Sesi/cookie disimpan per target di profil server (folder mode 700).</li>
+          </ul>
+        </div>
+        <div class="la-actions">
+          <button type="submit" class="la-btn la-primary">Simpan</button>
+          <button type="button" id="delBtn" class="la-btn la-danger" hidden>Hapus</button>
+        </div>
+      </form>
+    </section>
+    <section class="la-card" id="runCard" hidden>
+      <h2>Jalankan</h2>
+      <div class="la-actions">
+        <button id="runBtn" type="button" class="la-btn la-primary">Run (pakai sesi)</button>
+        <button id="forceBtn" type="button" class="la-btn">Login ulang</button>
+        <button id="clearBtn" type="button" class="la-btn">Hapus sesi</button>
+        <a id="scriptLink" class="la-btn" target="_blank">Lihat script</a>
+      </div>
+      <ul id="runs" class="la-list"></ul>
+    </section>
+  </div>
+</main>
+<script src="/plugin/login-automation/static/la.js"></script>
+</body>
+</html>

@@ -1,0 +1,24 @@
+.la { max-width: min(1200px, 100%); margin: 0 auto; padding: 24px 16px; display: grid; gap: 24px; color: var(--text-primary); font-size: 14px; }
+.la-head { display: grid; gap: 8px; }
+.la-head h1 { margin: 0; font-size: 16px; color: var(--text-heading); }
+.la-grid { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+.la-grid > #runCard { grid-column: 1 / -1; }
+.la-card { background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 8px; padding: 16px; display: grid; gap: 12px; align-content: start; min-width: 0; }
+.la-card h2 { margin: 0; font-size: 14px; color: var(--text-heading); }
+.la-form, .la-group { display: grid; gap: 12px; }
+.la-form { gap: 16px; }
+.la-group label { display: grid; gap: 4px; font-size: 12px; color: var(--text-secondary); }
+.la-group input { padding: 8px 12px; border: 1px solid var(--border-input); border-radius: 6px; background: var(--bg-controls); color: var(--text-primary); font-size: 14px; min-width: 0; }
+.la-muted { color: var(--text-secondary); font-size: 12px; margin: 0; }
+.la-badge { margin: 0; font-size: 12px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--border-color); justify-self: start; }
+.la-safety { border: 1px solid var(--border-color); border-radius: 6px; padding: 12px; background: var(--bg-secondary); font-size: 12px; display: grid; gap: 8px; }
+.la-safety ul { margin: 0; padding-left: 16px; display: grid; gap: 4px; }
+.la-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.la-btn { padding: 8px 16px; border-radius: 6px; border: 1px solid var(--border-input); background: var(--bg-card); color: var(--text-primary); font-size: 14px; cursor: pointer; text-decoration: none; }
+.la-primary { background: var(--text-heading); color: var(--bg-card); }
+.la-danger { color: var(--text-heading); border-color: var(--text-secondary); }
+.la-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.la-list li { padding: 8px 12px; border: 1px solid var(--border-color); border-radius: 6px; cursor: pointer; display: grid; gap: 4px; min-width: 0; }
+.la-list li.on { border-color: var(--text-secondary); background: var(--bg-hover); }
+.la-list pre { margin: 0; font-size: 12px; white-space: pre-wrap; word-break: break-all; }
+@media (max-width: 760px) { .la-grid { grid-template-columns: minmax(0, 1fr); } }
