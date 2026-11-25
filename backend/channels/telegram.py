@@ -918,11 +918,7 @@ class TelegramChannel(BaseChannel):
                 InlineKeyboardButton("Reject", callback_data=f"reject:{approval_id}"),
             ]])
             try:
-                sent_msg = self._run_async(
-                    self._app.bot.send_message(
-                        chat_id=int(user_id), text=text, reply_markup=keyboard
-                    )
-                )
+                sent_msg = self._send_prompt_robust(int(user_id), text, keyboard)
                 _pending_approval_msgs[approval_id] = (int(user_id), sent_msg.message_id)
             except Exception as e:
                 _logger.error("Failed to send approval prompt: %s", e)
@@ -997,9 +993,7 @@ class TelegramChannel(BaseChannel):
             _ask_user_prompts[question_id] = prompt
             text, keyboard = _ask_user_view(question_id, prompt)
             try:
-                sent_msg = self._run_async(
-                    self._app.bot.send_message(chat_id=int(user_id), text=text, reply_markup=keyboard)
-                )
+                sent_msg = self._send_prompt_robust(int(user_id), text, keyboard)
                 prompt['message_id'] = sent_msg.message_id
             except Exception as e:
                 _ask_user_prompts.pop(question_id, None)
@@ -1057,6 +1051,12 @@ class TelegramChannel(BaseChannel):
                 return
             self._running = True
             _logger.info("Telegram channel %s connected and polling (agent: %s)", channel_id, agent_id)
+            try:
+                from backend.channels import outbox
+                outbox.ensure_worker()
+                outbox.refresh_alert()
+            except Exception as e:
+                _logger.error("channel outbox worker failed to start: %s", e)
             loop.run_forever()
 
         self._thread = threading.Thread(target=run_polling, daemon=True)
@@ -1112,8 +1112,7 @@ class TelegramChannel(BaseChannel):
         if not self._app:
             raise RuntimeError('the Telegram bot is not connected')
         text = _strip_markdown(text)
-        for chunk in _split_message(text):
-            self._run_async(self._app.bot.send_message(chat_id=external_user_id, text=chunk))
+        self._send_chunks_robust(external_user_id, _split_message(text))
         from backend.event_stream import event_stream
         event_stream.emit('message_sent', {
             'channel_type': 'telegram',
@@ -1121,6 +1120,41 @@ class TelegramChannel(BaseChannel):
             'external_user_id': external_user_id,
             'message': text,
         })
+
+    def send_outbox_chunk(self, external_user_id: str, chunk: str):
+        """Single attempt used by the outbox worker (it does its own backoff)."""
+        if not self._app:
+            raise ConnectionError('the Telegram bot is not connected')
+        self._run_async(self._app.bot.send_message(chat_id=external_user_id, text=chunk))
+
+    def _send_chunks_robust(self, external_user_id: str, chunks: list, markup=None):
+        """Send chunks in order with retry; leftovers of a transient failure go to the outbox.
+
+        Raises only for permanent errors. markup is attached to the last chunk (dropped if it ends up queued).
+        """
+        from backend.channels import outbox
+        uid = str(external_user_id)
+        if outbox.get_store().has_pending(self.channel_id, uid):
+            outbox.enqueue(self.channel_id, uid, list(chunks), 'earlier message still queued')
+            return
+        for i, chunk in enumerate(chunks):
+            m = markup if i == len(chunks) - 1 else None
+            try:
+                outbox.send_with_retry(
+                    lambda c=chunk, mk=m: self._run_async(self._app.bot.send_message(
+                        chat_id=external_user_id, text=c, reply_markup=mk)),
+                    label=f"telegram send {self.channel_id}/{uid}")
+            except Exception as e:
+                if outbox.classify(e) == outbox.PERMANENT:
+                    raise
+                outbox.enqueue(self.channel_id, uid, list(chunks[i:]), f"{type(e).__name__}: {e}")
+                return
+
+    def _send_prompt_robust(self, chat_id, text, keyboard):
+        from backend.channels import outbox
+        return outbox.send_with_retry(
+            lambda: self._run_async(self._app.bot.send_message(chat_id=chat_id, text=text, reply_markup=keyboard)),
+            label=f"telegram prompt {self.channel_id}/{chat_id}")
 
     def send_message_with_actions(self, external_user_id: str, text: str,
                                   actions: list, session_id: str = None):
@@ -1144,10 +1178,7 @@ class TelegramChannel(BaseChannel):
         chunks = _split_message(text)
         keyboard = _actions_keyboard(actions)
         try:
-            for i, chunk in enumerate(chunks):
-                markup = keyboard if i == len(chunks) - 1 else None
-                self._run_async(self._app.bot.send_message(
-                    chat_id=external_user_id, text=chunk, reply_markup=markup))
+            self._send_chunks_robust(external_user_id, chunks, markup=keyboard)
             self._last_sent[external_user_id] = time.time()
         except Exception as e:
             self._store_send_failure(external_user_id, e)
@@ -1189,15 +1220,14 @@ class TelegramChannel(BaseChannel):
 
         try:
             from telegram import InputFile
-            with open(file_path, 'rb') as fh:
-                doc = InputFile(fh, filename=filename)
-            self._run_async(
-                self._app.bot.send_document(
-                    chat_id=external_user_id,
-                    document=doc,
-                    caption=safe_caption,
-                )
-            )
+            from backend.channels import outbox
+
+            def _once():
+                with open(file_path, 'rb') as fh:
+                    doc = InputFile(fh, filename=filename)
+                return self._run_async(self._app.bot.send_document(
+                    chat_id=external_user_id, document=doc, caption=safe_caption))
+            outbox.send_with_retry(_once, label=f"telegram file {self.channel_id}/{external_user_id}")
         except Exception as e:
             _logger.error(
                 "Failed to send file %s to %s: %s",
