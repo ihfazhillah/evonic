@@ -361,6 +361,8 @@ ACTIVE_CONTEXT_RECEIPT_MAX_CHARS = _get_env_int(
 # (and restoring it on the next turn) made providers re-read the whole prompt
 # without the cache, which costs far more than the few schemas it saved.
 AGENT_TOOL_PRUNING = _get_env_bool("AGENT_TOOL_PRUNING", False)
+# Summary batch size for models in prompt_cache_mode=cache_optimized.
+CACHE_SUMMARIZE_BATCH = _get_env_int("CACHE_SUMMARIZE_BATCH", 10)
 # Hard request-wide preflight. Shadow/canary measure only; enforced refuses an
 # over-budget provider call after deterministic reductions are exhausted.
 REQUEST_BUDGET_MODE = os.getenv("REQUEST_BUDGET_MODE", "enforced").strip().lower()

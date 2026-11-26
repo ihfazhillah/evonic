@@ -351,6 +351,12 @@ class TestUnloadKeepsToolListStable:
     refused, and the model is told through the context log."""
 
     def test_unloaded_tools_stay_listed_and_are_announced(self, rt):
+        import backend.agent_runtime.llm_loop as _ll
+        _ll.db.get_agent_model.return_value = {'provider': 'x', 'model_name': 'm',
+                                               'prompt_cache_mode': 'cache_optimized'}
+        _p = patch.object(_ll, 'LLMClient', return_value=rt._mock_llm)
+        _p.start()
+        self._stop = _p.stop
         rt._session_skill_tools[SESSION_ID] = {SKILL_ID: list(SKILL_TOOLS)}
         rt._session_skill_mds[SESSION_ID] = {SKILL_ID: SKILL_SYSTEM_MD}
         calls = []
@@ -379,6 +385,8 @@ class TestUnloadKeepsToolListStable:
                  if m.get('role') == 'system']
         assert any('is unloaded' in n and 'skill_tool_a' in n for n in notes), notes
         assert SKILL_ID not in rt._session_skill_tools.get(SESSION_ID, {})
+        self._stop()
+        _ll.db.get_agent_model.return_value = None
 
 
 class TestUnloadSkillClearsSessionState:

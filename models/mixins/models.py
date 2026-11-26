@@ -7,7 +7,7 @@ _MODEL_COLUMNS = (
     "id, name, type, provider, base_url, api_key, model_name, max_tokens, timeout, "
     "thinking, thinking_budget, temperature, enabled, is_default, created_at, updated_at, "
     "model_max_concurrent, api_format, vision_supported, legacy_id, shortcode, context_window, capabilities, "
-    "legacy_override_provenance, reasoning_effort"
+    "legacy_override_provenance, reasoning_effort, prompt_cache_mode"
 )
 
 
@@ -111,8 +111,8 @@ class ModelsMixin:
                         model_name, max_tokens, timeout, thinking, thinking_budget,
                         temperature, enabled, is_default, model_max_concurrent, api_format,
                         vision_supported, legacy_id, shortcode, context_window, capabilities,
-                        reasoning_effort)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        reasoning_effort, prompt_cache_mode)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     m.get('id'),
                     m.get('name'),
@@ -136,6 +136,7 @@ class ModelsMixin:
                     m.get('context_window', 0),
                     json.dumps(m.get('capabilities') or {}, sort_keys=True),
                     m.get('reasoning_effort'),
+                    m.get('prompt_cache_mode') or 'original',
                 ))
             conn.commit()
 
@@ -289,8 +290,8 @@ class ModelsMixin:
                     model_name, max_tokens, timeout, thinking, thinking_budget,
                     temperature, enabled, is_default, model_max_concurrent, api_format,
                     vision_supported, shortcode, context_window, capabilities,
-                    legacy_override_provenance, reasoning_effort)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    legacy_override_provenance, reasoning_effort, prompt_cache_mode)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 model_id,
                 model_data.get('name'),
@@ -318,6 +319,7 @@ class ModelsMixin:
                 if (model_data.get('base_url') or model_data.get('api_key'))
                 else None,
                 model_data.get('reasoning_effort'),
+                model_data.get('prompt_cache_mode') or 'original',
             ))
             conn.commit()
         return model_id
@@ -327,7 +329,7 @@ class ModelsMixin:
         allowed = {'name', 'type', 'provider', 'base_url', 'api_key', 'model_name',
                    'max_tokens', 'timeout', 'thinking', 'thinking_budget', 'temperature', 'enabled', 'is_default',
                    'model_max_concurrent', 'api_format', 'vision_supported', 'context_window',
-                   'reasoning_effort'}
+                   'reasoning_effort', 'prompt_cache_mode'}
         allowed = allowed | {'capabilities'}
         updates = {k: v for k, v in model_data.items() if k in allowed}
         if not updates:

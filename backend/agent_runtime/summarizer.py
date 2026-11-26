@@ -137,13 +137,18 @@ When in doubt, prefer the MOST RECENT request, decision, and outcome.
 
 
 def _batch_size(agent: dict) -> int:
-    """``summarize_batch``: 0 folds history into the summary after every turn
-    (keeps the context smallest - suits local models with small windows). N > 0
-    waits until N entries beyond the tail are unsummarized and folds them at
-    once, so between summaries the history only grows at the end and providers
-    with a prompt cache can reuse it."""
+    """Summary batch size, driven by the active model's prompt_cache_mode.
+
+    ``original``: 0, history is folded into the summary after every turn
+    (smallest context, suits local models). ``cache_optimized``: the agent's
+    ``summarize_batch`` when set, else CACHE_SUMMARIZE_BATCH; entries are folded
+    in batches so the history only grows at the end between summaries."""
+    from backend.agent_runtime import cache_mode
+    if cache_mode.resolve_cache_mode(agent) != cache_mode.CACHE_OPTIMIZED:
+        return 0
+    from config import CACHE_SUMMARIZE_BATCH
     try:
-        return max(0, int(agent.get('summarize_batch') or 0))
+        return max(0, int(agent.get('summarize_batch') or 0)) or max(0, int(CACHE_SUMMARIZE_BATCH))
     except (TypeError, ValueError):
         return 0
 

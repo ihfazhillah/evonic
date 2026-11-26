@@ -653,6 +653,7 @@ window.settingsModels = {
         document.getElementById("model-form").reset();
         document.getElementById("model-id").value = "";
         document.getElementById("model-reasoning-effort").value = "";
+        document.getElementById("model-prompt-cache-mode").value = "original";
         this._setRegistryId("");
         this._populateProviderSelect();
         this.toggleFields();
@@ -667,6 +668,7 @@ window.settingsModels = {
         document.getElementById("model-form").reset();
         document.getElementById("model-id").value = "";
         document.getElementById("model-reasoning-effort").value = "";
+        document.getElementById("model-prompt-cache-mode").value = "original";
         this._setRegistryId("");
         this._populateProviderSelect();
         document.getElementById("model-provider").value = providerId;
@@ -704,6 +706,8 @@ window.settingsModels = {
             model.thinking_budget || 0;
         document.getElementById("model-reasoning-effort").value =
             model.reasoning_effort || "";
+        document.getElementById("model-prompt-cache-mode").value =
+            model.prompt_cache_mode || "original";
         document.getElementById("model-enabled").checked = !!model.enabled;
         document.getElementById("model-is-default").checked = !!model.is_default;
         document.getElementById("model-vision-supported").checked =
@@ -759,6 +763,8 @@ window.settingsModels = {
                 parseInt(document.getElementById("model-thinking-budget").value) || 0,
             reasoning_effort:
                 document.getElementById("model-reasoning-effort").value || null,
+            prompt_cache_mode:
+                document.getElementById("model-prompt-cache-mode").value || "original",
             enabled: document.getElementById("model-enabled").checked ? 1 : 0,
             is_default: document.getElementById("model-is-default").checked ? 1 : 0,
             vision_supported: document.getElementById("model-vision-supported").checked

@@ -109,14 +109,17 @@ class TestToolPruningProtectsEagerSkillTools(unittest.TestCase):
             'summarize_threshold': 0,
         }
 
-    def _run_tool_loop(self, llm, messages, session_id, tools, assigned_tool_ids=None):
+    def _run_tool_loop(self, llm, messages, session_id, tools, assigned_tool_ids=None,
+                       cache_mode=None):
         run_tool_loop = _llm_loop_mod.run_tool_loop
         mock_db = MagicMock()
         mock_db.get_setting.side_effect = lambda key, default=None: default or '0'
         mock_db.add_chat_message.return_value = None
         mock_db.upsert_agent_state.return_value = None
         mock_db.get_agent_default_model.return_value = None
-        mock_db.get_agent_model.return_value = None
+        mock_db.get_agent_model.return_value = (
+            {'provider': 'x', 'model_name': 'm', 'prompt_cache_mode': cache_mode}
+            if cache_mode else None)
         mock_db.get_agent_state.return_value = None
         mock_db.get_agent_fallback_model.return_value = None
         mock_db.get_summary.return_value = None
@@ -195,7 +198,8 @@ class TestToolPruningProtectsEagerSkillTools(unittest.TestCase):
         ]
         messages = [{'role': 'system', 'content': 'sys'}, {'role': 'user', 'content': 'go'}]
         with patch.object(_llm_loop_mod, 'AGENT_TOOL_PRUNING', False):
-            result, _, _ = self._run_tool_loop(llm, messages, 'sess-prune-off', tool_defs)
+            result, _, _ = self._run_tool_loop(llm, messages, 'sess-prune-off', tool_defs,
+                                               cache_mode='cache_optimized')
         self.assertIn('Final answer', str(result))
         tools_seen = [
             [t['function']['name'] for t in c.kwargs['tools']]

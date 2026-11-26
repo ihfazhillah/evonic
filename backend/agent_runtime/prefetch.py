@@ -88,7 +88,9 @@ class TurnPrefetcher:
             from backend.channels.registry import channel_manager
 
             # Rebuild system prompt (may have changed since last turn)
-            fresh_system_prompt = _ctx.build_system_prompt(agent, message_stamps=True)
+            from backend.agent_runtime import cache_mode as _cache_mode
+            fresh_system_prompt = _ctx.build_system_prompt(
+                agent, message_stamps=_cache_mode.resolve_cache_mode(agent, session_id) == _cache_mode.CACHE_OPTIMIZED)
 
             # Rebuild tools
             fresh_tools = _ctx.build_tools(agent, channel_id=ctx.channel_id)

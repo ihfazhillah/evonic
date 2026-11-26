@@ -2278,8 +2278,10 @@ class AgentRuntime:
             _used_prefetch = True
             _logger.debug("Turn prefetch HIT for session %s — skipping context build", ctx.session_id)
         else:
-            system_prompt = _ctx.build_system_prompt(agent, injected_system_vars=agent.get('injected_system_vars'),
-                                                      message_stamps=True)
+            from backend.agent_runtime import cache_mode as _cache_mode
+            system_prompt = _ctx.build_system_prompt(
+                agent, injected_system_vars=agent.get('injected_system_vars'),
+                message_stamps=_cache_mode.resolve_cache_mode(agent, ctx.session_id) == _cache_mode.CACHE_OPTIMIZED)
             tools = _ctx.build_tools(agent, channel_id=ctx.channel_id)
             _used_prefetch = False
             messages = [{"role": "system", "content": system_prompt}]
@@ -2900,7 +2902,9 @@ class AgentRuntime:
 
         # Stamp user messages with their send time (replaces the clock in the
         # system prompt; see context.apply_message_stamps).
-        _ctx.apply_message_stamps(messages, bool(agent.get('inject_datetime')))
+        from backend.agent_runtime import cache_mode as _cache_mode
+        _turn_cache_optimized = _cache_mode.resolve_cache_mode(agent, ctx.session_id) == _cache_mode.CACHE_OPTIMIZED
+        _ctx.apply_message_stamps(messages, bool(agent.get('inject_datetime')) and _turn_cache_optimized)
 
         # Sub-agents run delegated tasks with plan/approval disabled (see force-execute
         # above). Tell the LLM explicitly so it doesn't emit a plan and stop.
@@ -2924,7 +2928,8 @@ class AgentRuntime:
         # later changes (KB files, memory keys, roster, SYSTEM.md edits) go out
         # as an instructions-update note at the end instead of rewriting the
         # start of the request. Runs after _apply_wrapper_prefix (position-based).
-        if messages and messages[0].get('role') == 'system' and isinstance(messages[0].get('content'), str):
+        if (_turn_cache_optimized and messages and messages[0].get('role') == 'system'
+                and isinstance(messages[0].get('content'), str)):
             try:
                 from backend.agent_runtime import frozen_prompt as _frozen_prompt
                 _sent_prompt, _prompt_note, _prompt_refreshed = _frozen_prompt.freeze(

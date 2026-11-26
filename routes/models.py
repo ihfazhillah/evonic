@@ -32,6 +32,16 @@ def _sanitize_models(models: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 _REASONING_EFFORT_VALUES = ("low", "medium", "high", "max")
 
 
+def _normalize_prompt_cache_mode(data: Dict[str, Any]):
+    if "prompt_cache_mode" not in data:
+        return None
+    value = data["prompt_cache_mode"] or "original"
+    if value not in ("original", "cache_optimized"):
+        return "prompt_cache_mode must be one of: original, cache_optimized"
+    data["prompt_cache_mode"] = value
+    return None
+
+
 def _normalize_reasoning_effort(data: Dict[str, Any]):
     """Normalize the optional per-model reasoning effort in place.
 
@@ -111,7 +121,7 @@ def api_create_model():
 
     if "api_key" in data:
         return jsonify({"success": False, "error": "new models must inherit credentials from their provider"}), 400
-    error = _normalize_base_url(data) or _normalize_reasoning_effort(data)
+    error = _normalize_base_url(data) or _normalize_reasoning_effort(data) or _normalize_prompt_cache_mode(data)
     if error:
         return jsonify({"success": False, "error": error}), 400
     try:
@@ -144,6 +154,7 @@ def api_create_model():
                 "thinking": data.get("thinking", 0),
                 "thinking_budget": data.get("thinking_budget", 0),
                 "reasoning_effort": data.get("reasoning_effort"),
+                "prompt_cache_mode": data.get("prompt_cache_mode") or "original",
                 "temperature": data.get("temperature"),
                 "enabled": data.get("enabled", 1),
                 "is_default": data.get("is_default", 0),
@@ -182,7 +193,7 @@ def api_update_model(model_id):
     # Credentials stay provider-owned; the connection source may be overridden per model.
     if "api_key" in data:
         return jsonify({"success": False, "error": "model credentials are provider-owned; edit the provider instead"}), 400
-    error = _normalize_base_url(data) or _normalize_reasoning_effort(data)
+    error = _normalize_base_url(data) or _normalize_reasoning_effort(data) or _normalize_prompt_cache_mode(data)
     if error:
         return jsonify({"success": False, "error": error}), 400
     if "capabilities" in data:

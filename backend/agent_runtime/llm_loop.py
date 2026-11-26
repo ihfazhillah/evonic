@@ -822,6 +822,7 @@ def run_tool_loop(agent: Dict[str, Any],
     # Provider-reported prompt size of the previous request — the primary signal
     # for proactive compaction on the first iteration of this turn (#842).
     _last_provider_prompt_tokens = None
+    _session_data = {}
     try:
         _session_raw = db.get_session_state(session_id, agent_id=agent_id)
         _session_data = json.loads(_session_raw) if _session_raw else {}
@@ -879,6 +880,7 @@ def run_tool_loop(agent: Dict[str, Any],
             'vision_supported': bool(_model.get('vision_supported', False)),
             'api_format': _model.get('api_format', 'openai'),
             'service_tier': _session_service_tier,
+            'prompt_cache_mode': _model.get('prompt_cache_mode') or 'original',
         }
 
     # Resolve agent's default model for LLM calls
@@ -985,6 +987,8 @@ def run_tool_loop(agent: Dict[str, Any],
 
     # Create LLMClient with resolved model config.
     llm = LLMClient(model_config=agent_model_config) if agent_model_config else llm_client
+    # Per-model prompt cache mode (see cache_mode): gates the cache-friendly paths.
+    _cache_optimized = (agent_model_config or {}).get('prompt_cache_mode') == 'cache_optimized'
     # Reuse the conversation id as the OpenCode Go/Zen session so repeated
     # turns in the same conversation share routing/prompt-cache state. Only
     # set on a per-loop client to avoid mutating the shared fallback client.
@@ -1174,7 +1178,7 @@ def run_tool_loop(agent: Dict[str, Any],
                     # for an image the model already receives natively.
                     merged = _native_images.strip_describe_image_hints(
                         [{'role': 'user', 'content': merged}])[0].get('content', merged)
-                if agent.get('inject_datetime'):
+                if agent.get('inject_datetime') and _cache_optimized:
                     from backend.agent_runtime.context import message_stamp
                     merged = message_stamp() + " " + merged
                 messages.append({"role": "user", "content": merged})
@@ -1223,10 +1227,36 @@ def run_tool_loop(agent: Dict[str, Any],
             _context_sections[f'unloaded:{sk_id}'] = (
                 f"Skill `{sk_id}` is unloaded. Its tools are no longer available; "
                 f"do not call them: {', '.join(fns)}.")
-        _context_log.sync(messages, _context_sections, removed_text={
-            key: f"## Skill Context: {key[len('skill:'):]}\n\n(unloaded - ignore its earlier instructions)"
-            for key in _context_sections_ever if key.startswith('skill:')})
-        _context_sections_ever.update(_context_sections)
+        if _cache_optimized:
+            _context_log.sync(messages, _context_sections, removed_text={
+                key: f"## Skill Context: {key[len('skill:'):]}\n\n(unloaded - ignore its earlier instructions)"
+                for key in _context_sections_ever if key.startswith('skill:')})
+            _context_sections_ever.update(_context_sections)
+        else:
+            # Original (upstream) placement: rewrite in place near the top.
+            _state_text = _context_sections.get('agent_state')
+            if _state_text is not None:
+                _state_msg = {"role": "system", "content": _state_text}
+                _state_idx = next((i for i, m in enumerate(messages)
+                                   if m.get('role') == 'system'
+                                   and '## Agent State' in (m.get('content') or '')), None)
+                if _state_idx is not None:
+                    messages[_state_idx] = _state_msg
+                else:
+                    messages.insert(1, _state_msg)
+            for _key, _text in _context_sections.items():
+                if _key == 'agent_state':
+                    continue
+                _marker = _text.split('\n', 1)[0] if _key.startswith('skill:') else f"Skill `{_key[len('unloaded:'):]}` is unloaded."
+                _idx = next((i for i, m in enumerate(messages)
+                             if m.get('role') == 'system'
+                             and isinstance(m.get('content'), str)
+                             and m['content'].startswith(_marker)), None)
+                _msg = {"role": "system", "content": _text}
+                if _idx is not None:
+                    messages[_idx] = _msg
+                else:
+                    messages.insert(2 if _state_text is not None else 1, _msg)
 
         # ── Layer A: Incoming Message Guard (pre-LLM injection scan) ──
         _inj_cfg_a = _agent_ig_config
@@ -1269,7 +1299,7 @@ def run_tool_loop(agent: Dict[str, Any],
         from backend.llm_usage_events import estimate_context_tokens
         # Pruning is opt-in (AGENT_TOOL_PRUNING): a stable tool list keeps the
         # provider's prompt cache for the whole request.
-        _effective_tools = ((_prune_tools(tools, _iteration) if AGENT_TOOL_PRUNING else tools)
+        _effective_tools = ((_prune_tools(tools, _iteration) if (AGENT_TOOL_PRUNING or not _cache_optimized) else tools)
                             if tools else None)
         _active_context_threshold = resolve_soft_token_threshold(
             ACTIVE_CONTEXT_SOFT_TOKENS,
@@ -1280,7 +1310,7 @@ def run_tool_loop(agent: Dict[str, Any],
         _ctx_window = (agent_model_config or {}).get('context_window')
         _sticky_target = None
         try:
-            if ACTIVE_CONTEXT_TARGET_PERCENT > 0 and int(_ctx_window or 0) > 0:
+            if _cache_optimized and ACTIVE_CONTEXT_TARGET_PERCENT > 0 and int(_ctx_window or 0) > 0:
                 _sticky_target = int(_ctx_window) * ACTIVE_CONTEXT_TARGET_PERCENT // 100
         except (TypeError, ValueError):
             _sticky_target = None

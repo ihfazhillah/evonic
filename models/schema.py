@@ -1030,6 +1030,14 @@ class SchemaMixin:
             except sqlite3.OperationalError:
                 pass
 
+            # Migration: per-model prompt cache mode. 'original' keeps upstream
+            # Evonic behaviour (local, limited-context models); 'cache_optimized'
+            # enables the append-only / frozen-prompt cache paths.
+            try:
+                cursor.execute("ALTER TABLE llm_models ADD COLUMN prompt_cache_mode TEXT DEFAULT 'original'")
+            except sqlite3.OperationalError:
+                pass
+
             # One-shot migration: rewrite model ids to 'provider/model_name'
             # format (v2). Old ids are kept in legacy_id so stale references
             # still resolve via get_model_by_id. Guarded by a marker so later

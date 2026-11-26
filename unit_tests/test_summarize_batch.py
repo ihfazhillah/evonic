@@ -20,6 +20,16 @@ class _Chatlog:
         return [e for e in self.entries if after < e["ts"] <= upto]
 
 
+import pytest
+from backend.agent_runtime import cache_mode
+
+
+@pytest.fixture(autouse=True)
+def _optimized(monkeypatch, request):
+    mode = "original" if any(k in request.node.name for k in ("original", "batch_zero", "by_default")) else cache_mode.CACHE_OPTIMIZED
+    monkeypatch.setattr(cache_mode, "resolve_cache_mode", lambda *a, **k: mode)
+
+
 def _run(monkeypatch, n_entries, batch, summary_record=None):
     calls = []
     monkeypatch.setattr(summarizer.db, "get_summary", lambda *a, **k: summary_record)
@@ -69,3 +79,12 @@ def test_batched_summary_goes_after_the_system_prompt():
     assert sent[0] == {"role": "system", "content": "SYS\n\n## Current User\nx"}
     assert sent[1] == {"role": "user", "content": "[System]\n## Prior conversation summary\nS"}
     assert [m["role"] for m in sent[2:]] == ["assistant", "user"]
+
+
+def test_original_mode_summarizes_every_turn(monkeypatch):
+    assert _run(monkeypatch, 12, 20)
+
+
+def test_original_mode_keeps_summary_in_system_prompt():
+    msg = summarizer.summary_message({"summary": "S"}, {"summarize_batch": 20})
+    assert "_late" not in msg
