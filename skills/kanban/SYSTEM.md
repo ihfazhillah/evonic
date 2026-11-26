@@ -18,7 +18,7 @@ When you receive a `[Kanban Task]` notification, the notification was sent **aut
 
 Follow this exact sequence — do not skip or reorder steps:
 
-1. **Call `state("kanban:pick", {"task_id": "..."})`.** The result tells you your autopilot status — no extra tool call needed.
+1. **Call `state("kanban:pick", {"task_id": 123})`.** The result tells you your autopilot status — no extra tool call needed.
 
 2. **If autopilot is ON:**
    a. Call `kanban_update_status` with `status: "in-progress"` immediately.
@@ -41,8 +41,8 @@ Follow this exact sequence — do not skip or reorder steps:
 
 If you hit a blocker while working on a task (waiting for external input, dependency not ready, etc.), you can pause instead of abandoning:
 
-1. **Pause:** Call `state("kanban:pause", {"task_id": "..."})` — this locks your tools and sets the task status to `paused`.
-2. **Resume:** When the blocker is cleared, call `state("kanban:resume", {"task_id": "..."})` — this unlocks tools and sets the task back to `in-progress`.
+1. **Pause:** Call `state("kanban:pause", {"task_id": 123})` — this locks your tools and sets the task status to `paused`.
+2. **Resume:** When the blocker is cleared, call `state("kanban:resume", {"task_id": 123})` — this unlocks tools and sets the task back to `in-progress`.
 
 While paused, only `state`, `kanban_search_tasks`, `kanban_get_task`, and `kanban_add_comment` are allowed.
 
@@ -50,7 +50,7 @@ While paused, only `state`, `kanban_search_tasks`, `kanban_get_task`, and `kanba
 
 If you are busy working on another task and receive a new task notification, you can postpone it:
 
-1. **Postpone:** Call `state("kanban:postpone", {"task_id": "..."})` — this clears the pending state and keeps the task in `todo`. The scanner will re-notify you later.
+1. **Postpone:** Call `state("kanban:postpone", {"task_id": 123})` — this clears the pending state and keeps the task in `todo`. The scanner will re-notify you later.
 2. You can continue your current work uninterrupted.
 
 Postpone is only available for tasks in `pending` state (not yet activated).

@@ -456,6 +456,14 @@ class AgentState:
                             {id, text?, status?}); unlisted tasks are untouched.
             "remove"      — Remove a task (requires task_id).
         """
+        if task_id is not None and action in ("done", "in_progress", "replace", "remove"):
+            if isinstance(task_id, bool):
+                return {"error": f"Invalid task id {task_id!r}: must be an integer."}
+            try:
+                task_id = int(str(task_id).strip().lstrip("#"))
+            except (TypeError, ValueError):
+                return {"error": f"Invalid task id {task_id!r}: must be an integer."}
+
         if action == "set":
             if not isinstance(tasks, list):
                 return {"error": "Action 'set' requires a 'tasks' list."}
@@ -539,7 +547,7 @@ class AgentState:
             if task_id is None:
                 return {"error": "Action 'remove' requires 'task_id'."}
             before = len(self.tasks)
-            self.tasks = [t for t in self.tasks if t["id"] != task_id]
+            self.tasks = [t for t in self.tasks if int(t["id"]) != task_id]
             if len(self.tasks) == before:
                 return {"error": f"Task #{task_id} not found."}
             return {"result": f"Task #{task_id} removed.", "tasks": self._task_summary()}

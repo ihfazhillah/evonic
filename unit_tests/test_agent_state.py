@@ -706,3 +706,28 @@ class TestStates:
         ])
         assert 'Keep this list current' in ms.render()
         assert 'Keep this list current' not in ms.render(update_tasks_available=False)
+
+
+@pytest.mark.parametrize("action", ["done", "in_progress"])
+def test_update_tasks_accepts_string_task_id(action):
+    s = AgentState(mode="execute")
+    s.update_tasks("set", tasks=["a", "b"])
+    r = s.update_tasks(action, task_id="2")
+    assert "error" not in r
+    assert s._find_task(2)["status"] == ("done" if action == "done" else "in_progress")
+
+
+def test_update_tasks_replace_and_remove_string_task_id():
+    s = AgentState(mode="execute")
+    s.update_tasks("set", tasks=["a", "b"])
+    assert "error" not in s.update_tasks("replace", task_id="#1", text="x")
+    assert s._find_task(1)["text"] == "x"
+    assert "error" not in s.update_tasks("remove", task_id="2")
+    assert s._find_task(2) is None
+
+
+def test_update_tasks_invalid_task_id_clear_error():
+    s = AgentState(mode="execute")
+    s.update_tasks("set", tasks=["a"])
+    r = s.update_tasks("done", task_id="8x")
+    assert "must be an integer" in r["error"]
