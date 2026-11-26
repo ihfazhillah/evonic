@@ -323,7 +323,8 @@ def _should_wrap_user_message(agent: dict) -> bool:
 def _apply_wrapper_prefix(messages: list, enabled: bool,
                           is_stale: bool = False,
                           stale_threshold: int = 25200,
-                          loaded_skills_count: int = 0) -> None:
+                          loaded_skills_count: int = 0,
+                          cache_optimized: bool = False) -> Optional[str]:
     """Apply message wrapper prefix to user messages in-place.
 
     Wraps: (a) the LAST (current) user message when it has >= 4 words,
@@ -336,12 +337,19 @@ def _apply_wrapper_prefix(messages: list, enabled: bool,
 
     When loaded_skills_count > 0, replaces point 3 with a dynamic reminder
     to check loaded skills before responding.
+
+    When cache_optimized is True, every user message gets the same plain
+    prefix in every turn, short messages stay unwrapped in history too, and
+    the dynamic notes are returned instead of inlined so the caller can send
+    them as a trailing, non-persisted system message.
     """
     if not enabled or not messages:
-        return
+        return None
 
     # Build effective wrapper prefix — may include staleness notice or skill reminder
     effective_prefix = WRAPPER_PREFIX
+    staleness_note = ''
+    skill_note = ''
     if is_stale:
         hours = max(1, stale_threshold // 3600)
         staleness_note = (
@@ -364,10 +372,14 @@ def _apply_wrapper_prefix(messages: list, enabled: bool,
                 f"[SKILL — {loaded_skills_count} loaded] Got skills loaded. Use one if relevant, or unload it if it's stale. Then reply naturally.",
                 f"[SKILL — {loaded_skills_count} loaded] Loaded skills ready. Pick the right one or unload the irrelevant ones. Then respond.",
             ]
-            effective_prefix = WRAPPER_PREFIX + f"\n\n{random.choice(options)}"
+            skill_note = random.choice(options)
+            effective_prefix = WRAPPER_PREFIX + f"\n\n{skill_note}"
     else:
         if is_stale:
             effective_prefix = WRAPPER_PREFIX + staleness_note
+
+    if cache_optimized:
+        effective_prefix = WRAPPER_PREFIX
 
     for i, msg in enumerate(messages):
         if msg.get('role') == 'user':
@@ -379,6 +391,9 @@ def _apply_wrapper_prefix(messages: list, enabled: bool,
                 # prefix so they stay byte-identical across turns and the prompt
                 # cache keeps the history.
                 prefix = effective_prefix if is_current else WRAPPER_PREFIX
+                # cache_optimized: skip short messages in every turn, not only
+                # while current, so their text never changes in history.
+                _skip_short = is_current or cache_optimized
                 content = msg['content']
                 # Handle multimodal content (list of parts) where the text
                 # lives inside a part dict instead of as a plain string.
@@ -388,7 +403,7 @@ def _apply_wrapper_prefix(messages: list, enabled: bool,
                          if isinstance(p, dict) and p.get('type') == 'text'), None)
                     _text = content[_text_part_idx]['text'] if _text_part_idx is not None else ''
                     # Skip wrapper injection for short current-turn messages
-                    if is_current and len(_text.split()) < 4:
+                    if _skip_short and len(_text.split()) < 4:
                         continue
                     if _text_part_idx is not None:
                         content[_text_part_idx]['text'] = prefix + _text
@@ -398,9 +413,14 @@ def _apply_wrapper_prefix(messages: list, enabled: bool,
                     # (fewer than 4 words).  Messages like "ok", "thanks", "yes"
                     # contain no implicit preferences worth scanning for, so the
                     # wrapper would waste tokens.
-                    if is_current and len(content.split()) < 4:
+                    if _skip_short and len(content.split()) < 4:
                         continue
                     msg['content'] = prefix + content
+
+    if cache_optimized:
+        notes = [n.strip() for n in (staleness_note, skill_note) if n]
+        return "\n\n".join(notes) or None
+    return None
 
 
 def _build_long_gap_context(chatlog, gap_weeks: int) -> Optional[str]:
@@ -2895,15 +2915,17 @@ class AgentRuntime:
                 if not _already_injected:
                     messages.insert(1, {"role": "system", "content": _long_gap_ctx})
 
+        from backend.agent_runtime import cache_mode as _cache_mode
+        _turn_cache_optimized = _cache_mode.resolve_cache_mode(agent, ctx.session_id) == _cache_mode.CACHE_OPTIMIZED
+
         # Apply preference wrapper prefix to user messages if enabled
-        _apply_wrapper_prefix(messages, _should_wrap_user_message(agent),
+        _wrapper_note = _apply_wrapper_prefix(messages, _should_wrap_user_message(agent),
                               is_stale=is_stale, stale_threshold=stale_threshold,
-                              loaded_skills_count=len(self._session_skill_tools.get(ctx.session_id, {})))
+                              loaded_skills_count=len(self._session_skill_tools.get(ctx.session_id, {})),
+                              cache_optimized=_turn_cache_optimized)
 
         # Stamp user messages with their send time (replaces the clock in the
         # system prompt; see context.apply_message_stamps).
-        from backend.agent_runtime import cache_mode as _cache_mode
-        _turn_cache_optimized = _cache_mode.resolve_cache_mode(agent, ctx.session_id) == _cache_mode.CACHE_OPTIMIZED
         _ctx.apply_message_stamps(messages, bool(agent.get('inject_datetime')) and _turn_cache_optimized)
 
         # Sub-agents run delegated tasks with plan/approval disabled (see force-execute
@@ -2942,6 +2964,11 @@ class AgentRuntime:
                                  ctx.session_id, _prompt_refreshed, len(_prompt_note or ''))
             except Exception:
                 _logger.exception("frozen system prompt failed — sending the current prompt")
+
+        # cache_optimized: per-turn wrapper notes (staleness, skill reminder)
+        # go last so they never alter the cached user message text.
+        if _wrapper_note:
+            messages.append({"role": "system", "content": _wrapper_note})
 
         if BACKGROUND_JOBS_INJECTION_ENABLED:
             try:

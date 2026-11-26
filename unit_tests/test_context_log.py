@@ -64,3 +64,25 @@ def test_old_wrapped_messages_get_the_plain_prefix(monkeypatch):
     assert messages[1]["content"] == WRAPPER_PREFIX + "an earlier request with words"
     assert messages[3]["content"] != WRAPPER_PREFIX + "the current request with words"
     assert messages[3]["content"].endswith("the current request with words")
+
+
+def test_cache_optimized_wrapper_is_stable_and_returns_notes(monkeypatch):
+    import random
+    monkeypatch.setattr(random, "random", lambda: 0.0)
+    msgs = [
+        {"role": "system", "content": "SYS"},
+        {"role": "user", "content": "ok", "_wrapped": True},
+        {"role": "assistant", "content": "done"},
+        {"role": "user", "content": "the current request with words"},
+    ]
+    note = _apply_wrapper_prefix(msgs, True, is_stale=True, loaded_skills_count=2,
+                                 cache_optimized=True)
+    assert msgs[1]["content"] == "ok"
+    assert msgs[3]["content"] == WRAPPER_PREFIX + "the current request with words"
+    assert "STALENESS NOTICE" in note and "[SKILL" in note
+
+
+def test_original_mode_returns_no_note():
+    msgs = [{"role": "user", "content": "the current request with words"}]
+    assert _apply_wrapper_prefix(msgs, True, is_stale=True) is None
+    assert "STALENESS NOTICE" in msgs[0]["content"]
