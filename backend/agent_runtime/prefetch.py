@@ -151,6 +151,8 @@ class TurnPrefetcher:
             # No DB assignment needed — every vision-capable agent can analyze images.
             if agent.get('vision_enabled', 1) and 'describe_image' not in assigned_tool_ids:
                 assigned_tool_ids.append('describe_image')
+            if agent.get('vision_enabled', 1) and 'describe_video' not in assigned_tool_ids:
+                assigned_tool_ids.append('describe_video')
 
             # ask_user is on unless the agent turned it off.
             if agent.get('ask_user_enabled', 1) and 'ask_user' not in assigned_tool_ids:
@@ -159,6 +161,12 @@ class TurnPrefetcher:
             # Agents with audio_enabled automatically get transcribe_audio.
             if agent.get('audio_enabled') and 'transcribe_audio' not in assigned_tool_ids:
                 assigned_tool_ids.append('transcribe_audio')
+
+            # Implicit companions (monitor wherever bash is available). Must
+            # match build_tools(), otherwise the authorization guard rejects a
+            # tool the model was told to use.
+            from backend.agent_runtime.tool_assignment import apply_implicit_tools
+            apply_implicit_tools(assigned_tool_ids)
 
             # Check whether describe_image is assigned — passed through to
             # build_message_entry so the hint is only injected when available.

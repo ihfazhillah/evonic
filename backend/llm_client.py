@@ -8,6 +8,8 @@ including standard XML thinking tags, Gemma 4, and Qwen formats.
 
 import contextvars
 import json
+import logging
+import os
 import re
 import socket
 import threading
@@ -22,9 +24,34 @@ from backend.normalizer import normalize_llm_text
 from evaluator.api_logger import log_api_call
 from evaluator.gemma4_parser import is_gemma4_format, strip_gemma4_thinking
 
+_logger = logging.getLogger(__name__)
+
 # Read timeout (seconds between bytes, not total) when a model sets none, so a
 # stalled provider cannot hang an agent thread forever.
 DEFAULT_READ_TIMEOUT = 900
+
+# A thinking model spends max_tokens on chain-of-thought before it answers, so the
+# request budget is doubled when no thinking_budget is set. The doubled value is
+# capped (never below the configured base): doubling an already large base (e.g.
+# 64k -> 128k) let a runaway reasoner burn ~40 minutes in one call.
+THINKING_MAX_EFFECTIVE_OUTPUT = int(os.environ.get("EVONIC_THINKING_MAX_EFFECTIVE_OUTPUT", "32768"))
+# Abort a stream that has produced this many (estimated) reasoning tokens and
+# still no answer/tool call; reported as generation_timeout. 0 disables.
+REASONING_ONLY_ABORT_TOKENS = int(os.environ.get("EVONIC_REASONING_ONLY_ABORT_TOKENS", "24000"))
+
+
+def effective_output_tokens(max_tokens, thinking, enable_thinking, thinking_budget):
+    """The ``max_tokens`` actually sent to the provider for a call.
+
+    Single source of truth shared with the request budget planner so the output
+    reserve it subtracts matches the request. ``None`` passes through (the client
+    then falls back to the model's configured value).
+    """
+    if max_tokens is None:
+        return None
+    if thinking and enable_thinking and not thinking_budget:
+        return max(max_tokens, min(max_tokens * 2, THINKING_MAX_EFFECTIVE_OUTPUT))
+    return max_tokens
 
 # ── Centralized error formatting ──────────────────────────────────────────────
 
@@ -392,6 +419,7 @@ def _iter_sse_lines(response: Any):
 def _consume_openai_stream(
     response: Any,
     on_delta: Optional[Callable[[str, str], None]] = None,
+    reasoning_only_abort_tokens: int = 0,
 ) -> Dict[str, Any]:
     """Consume an OpenAI-compatible SSE chat-completion stream.
 
@@ -402,6 +430,11 @@ def _consume_openai_stream(
 
     ``on_delta(kind, text)`` is called as text arrives; ``kind`` is
     ``"thinking"`` for reasoning deltas (``reasoning_content`` / ``reasoning``).
+
+    ``reasoning_only_abort_tokens`` (>0): once the reasoning alone reaches this many
+    estimated tokens with no content and no tool call yet, stop reading, close the
+    connection and report ``finish_reason="length"`` with empty content, which the
+    caller already treats as ``generation_timeout`` (a runaway reasoner).
 
     A frame carrying an ``error`` object returns ``{"error": ...}`` (handled by
     the caller like a non-streaming error body).  A stream that ends without a
@@ -416,6 +449,7 @@ def _consume_openai_stream(
     model = None
     resp_id = None
     done = False
+    reasoning_chars = 0
 
     for raw in _iter_sse_lines(response):
         if not raw:
@@ -452,11 +486,23 @@ def _consume_openai_stream(
         reasoning = delta.get("reasoning_content") or delta.get("reasoning")
         if reasoning:
             reasoning_parts.append(reasoning)
+            reasoning_chars += len(reasoning)
             if on_delta:
                 try:
                     on_delta("thinking", reasoning)
                 except Exception:
                     pass
+            if (reasoning_only_abort_tokens and not content_parts and not tool_calls
+                    and reasoning_chars // 3 >= reasoning_only_abort_tokens):
+                _logger.warning(
+                    "Aborting stream: ~%d reasoning tokens and no answer yet (limit %d)",
+                    reasoning_chars // 3, reasoning_only_abort_tokens)
+                finish_reason = "length"
+                try:
+                    response.close()
+                except Exception:
+                    pass
+                break
         text = delta.get("content")
         if text:
             content_parts.append(text)
@@ -616,11 +662,11 @@ class LLMClient:
         # Fallback model support: retried once when the primary call fails.
         # An explicit model_config means the caller chose this model, so no
         # fallback is added implicitly; a client built with the global default
-        # (model_config=None) resolves `default_model_fallback_id` instead.
+        # (model_config=None) resolves the global fallback chain instead.
         self._explicit_model_config = model_config
         self._fallback_config = fallback_model_config
         self._allow_fallback = _allow_fallback
-        self._fallback_client: Optional["LLMClient"] = None
+        self._fallback_clients: List["LLMClient"] = []
         # Cache for global LLM settings (avoids repeated DB reads in hot path).
         # TTL-based, simple dict — intentionally lock-free (worst case: 1 extra DB read).
         # Optional per-call retry override. When set (not None), it takes
@@ -945,60 +991,70 @@ class LLMClient:
                 or result.get("error_type") == "stopped"):
             return result
 
-        fallback = self._get_fallback_client()
-        if fallback is None:
-            return result
-
-        fallback_result = fallback._chat_completion_once(
-            messages=messages,
-            tools=tools,
-            temperature=temperature,
-            enable_thinking=enable_thinking,
-            max_tokens=max_tokens,
-            log_file=log_file,
-            tool_choice=tool_choice,
-            stream_callback=stream_callback,
-        )
-        if not fallback_result.get("success"):
-            return result
-
-        fallback_result["fallback_used"] = True
-        fallback_result["primary_model"] = self.model
-        fallback_result["primary_error_type"] = result.get("error_type")
-        return fallback_result
+        for fallback in self._get_fallback_clients():
+            fallback_result = fallback._chat_completion_once(
+                messages=messages,
+                tools=tools,
+                temperature=temperature,
+                enable_thinking=enable_thinking,
+                max_tokens=max_tokens,
+                log_file=log_file,
+                tool_choice=tool_choice,
+                stream_callback=stream_callback,
+            )
+            if fallback_result.get("error_type") == "stopped":
+                return fallback_result
+            if not fallback_result.get("success"):
+                continue
+            fallback_result["fallback_used"] = True
+            fallback_result["fallback_model"] = fallback.model
+            fallback_result["primary_model"] = self.model
+            fallback_result["primary_error_type"] = result.get("error_type")
+            return fallback_result
+        return result
 
     def _get_fallback_client(self) -> Optional["LLMClient"]:
-        """Return a client for the fallback model, or None when none applies.
+        """Return the first fallback client, or None when none applies."""
+        clients = self._get_fallback_clients()
+        return clients[0] if clients else None
 
-        An explicitly configured fallback wins.  A client created without an
-        explicit model config (the global default model) resolves the
-        ``default_model_fallback_id`` setting instead, so shared callers get
-        the same failover agents have.  A model identical to the primary is
-        skipped to avoid retrying the same endpoint.  Positive resolutions are
-        cached; the None case is recomputed so a later setting change applies.
+    def _get_fallback_clients(self) -> List["LLMClient"]:
+        """Return the fallback clients to try in order (possibly empty).
+
+        An explicitly configured fallback wins and is the only one tried.  A
+        client created without an explicit model config (the global default
+        model) resolves the global fallback chain (``default_model_fallback_ids``)
+        instead, so shared callers get the same failover agents have.  Models
+        identical to the primary, or repeated in the chain, are skipped to avoid
+        retrying the same endpoint.  Positive resolutions are cached; the empty
+        case is recomputed so a later setting change applies.
         """
-        if self._fallback_client is not None:
-            return self._fallback_client
+        if self._fallback_clients:
+            return self._fallback_clients
         try:
-            config = self._fallback_config
-            if config is None and self._explicit_model_config is None:
+            if self._fallback_config is not None:
+                configs = [self._fallback_config]
+            elif self._explicit_model_config is None:
                 from models.db import db
-                fallback_id = db.get_setting("default_model_fallback_id", "")
-                config = db.get_model_by_id(fallback_id) if fallback_id else None
-            if not config or not config.get("enabled", True):
-                return None
-            same_target = (
-                config.get("model_name") == self.model
-                and (config.get("base_url") or "") == (self.base_url or "")
-            )
-            if same_target:
-                return None
-            self._fallback_client = LLMClient(
-                model_config=config, _allow_fallback=False)
+                from backend.default_model_chain import get_fallback_models
+                configs = get_fallback_models(db)
+            else:
+                configs = []
+            seen = {(self.model, self.base_url or "")}
+            clients: List["LLMClient"] = []
+            for config in configs:
+                if not config or not config.get("enabled", True):
+                    continue
+                target = (config.get("model_name"), config.get("base_url") or "")
+                if target in seen:
+                    continue
+                seen.add(target)
+                clients.append(LLMClient(model_config=config, _allow_fallback=False))
+            self._fallback_clients = clients
         except Exception as exc:
             print(f"[llm_client] could not build fallback client: {exc}")
-            return None
-        return self._fallback_client
+            return []
+        return self._fallback_clients
 
     def _is_opencode_provider(self) -> bool:
         """Return True for OpenCode Go/Zen endpoints.
@@ -1111,8 +1167,8 @@ class LLMClient:
         # so actual output isn't crowded out by heavy reasoning. Only applied when thinking
         # is enabled and no explicit thinking_budget cap is configured (thinking_budget > 0
         # means the caller already sized the budget intentionally).
-        if self.thinking and enable_thinking and not self.thinking_budget:
-            max_tokens = max_tokens * 2
+        max_tokens = effective_output_tokens(
+            max_tokens, self.thinking, enable_thinking, self.thinking_budget)
         try:
             from models.db import db as _db
 
@@ -1377,7 +1433,9 @@ class LLMClient:
                             args=(response, _cancel, _finished), daemon=True,
                         ).start()
                     try:
-                        result = _consume_openai_stream(response, stream_callback)
+                        result = _consume_openai_stream(
+                            response, stream_callback,
+                            reasoning_only_abort_tokens=REASONING_ONLY_ABORT_TOKENS)
                     except Exception:
                         if _cancel is not None and _cancel.is_set():
                             return _stopped_result(int((time.time() - start_time) * 1000))

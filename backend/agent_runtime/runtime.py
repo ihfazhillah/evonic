@@ -172,6 +172,8 @@ def _append_attachment_context(content: str, attachment_infos, attachment_info,
             note += _ctx.image_tool_hint(has_describe_image, native_image)
         if is_audio and agent.get('audio_enabled'):
             note += "\nUse the `transcribe_audio` tool to listen to this audio."
+        if mt and mt.startswith('video/') and has_describe_image:
+            note += _ctx.VIDEO_DESCRIBE_HINT
         notes.append(note)
     return content.rstrip() + ''.join(notes) if notes else content
 
@@ -833,20 +835,22 @@ class AgentRuntime:
         #  being registered once but workers being tracked per-instance)
         # We don't hold a class-level workers list here — instances call
         # _join_workers() themselves. The executor is shared, so we shut it down.
-        _logger.info("Stopping detached background jobs...")
-        try:
-            from backend.agent_runtime.background_jobs import background_jobs
-            from backend.tools.lib.exec_backend import registry
-            for job in list(background_jobs._jobs.values()):
-                if job.status != "running":
-                    continue
-                backend = registry.get_backend(job.session_id, {})
-                background_jobs.stop_for_session(
-                    job.session_id,
-                    lambda script, backend=backend: backend.run_bash(script, 15, {}),
-                )
-        except Exception:
-            _logger.exception("Failed to stop detached background jobs")
+        from backend.restart import restarting
+        if restarting.is_set():
+            _logger.info("Restarting — leaving detached background jobs running")
+        else:
+            _logger.info("Stopping detached background jobs...")
+            try:
+                from backend.agent_runtime.background_jobs import background_jobs
+                from backend.tools.lib.exec_backend import registry
+                for job in background_jobs.all_running():
+                    backend = registry.get_backend(job.session_id, {})
+                    background_jobs.stop_for_session(
+                        job.session_id,
+                        lambda script, backend=backend: backend.run_bash(script, 15, {}),
+                    )
+            except Exception:
+                _logger.exception("Failed to stop detached background jobs")
 
         # Messaging channels own child processes (the WhatsApp bridge). Without this they outlive the app, keep the
         # WhatsApp session connected but unmanaged, and block the next start ("auth directory is already owned").
@@ -2624,6 +2628,8 @@ class AgentRuntime:
             # No DB assignment needed — every vision-capable agent can analyze images.
             if agent.get('vision_enabled', 1) and 'describe_image' not in assigned_tool_ids:
                 assigned_tool_ids.append('describe_image')
+            if agent.get('vision_enabled', 1) and 'describe_video' not in assigned_tool_ids:
+                assigned_tool_ids.append('describe_video')
 
             # ask_user is on unless the agent turned it off.
             if agent.get('ask_user_enabled', 1) and 'ask_user' not in assigned_tool_ids:
@@ -2632,6 +2638,12 @@ class AgentRuntime:
             # Agents with audio_enabled automatically get transcribe_audio.
             if agent.get('audio_enabled') and 'transcribe_audio' not in assigned_tool_ids:
                 assigned_tool_ids.append('transcribe_audio')
+
+            # Implicit companions (monitor wherever bash is available). Must
+            # match build_tools(), otherwise the authorization guard rejects a
+            # tool the model was told to use.
+            from backend.agent_runtime.tool_assignment import apply_implicit_tools
+            apply_implicit_tools(assigned_tool_ids)
 
             # Resolve workspace: workplace config takes priority over agent.workspace.
             # For tunnel workplaces, never fall back to the agent's /workspace path —

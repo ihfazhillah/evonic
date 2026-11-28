@@ -983,7 +983,7 @@ def build_tools(agent: Dict[str, Any], channel_id: Optional[str] = None) -> List
 
     # Explorer sub-agents (the Explore tool's explorers AND the KB organizer) are
     # isolated workers: they get ONLY their configured tools — the direxplorer
-    # read-only set (Grep/Read/Glob) plus any EXTRAS the user added in the explorer
+    # read-only set (Grep/read_file/Glob) plus any EXTRAS the user added in the explorer
     # skill settings. They must NOT receive built-ins (remember/recall/...),
     # universal, messaging, or parent tools. Resolve FIRST and return; their tools
     # may come from a LAZY skill, hence resolving directly via _explorer.tool_defs.
@@ -1070,6 +1070,7 @@ def build_tools(agent: Dict[str, Any], channel_id: Optional[str] = None) -> List
     # build_tools includes the tool definition (not just the hint).
     if agent.get('vision_enabled', 1):
         assigned_ids.add('describe_image')
+        assigned_ids.add('describe_video')
 
     # Auto-assign transcribe_audio for audio-enabled agents.
     if agent.get('audio_enabled'):
@@ -1088,10 +1089,11 @@ def build_tools(agent: Dict[str, Any], channel_id: Optional[str] = None) -> List
     else:
         assigned_ids.discard('ask_user')
 
-    # Auto-assign monitor wherever bash is available — it is the opt-in way to
-    # be notified about background processes, which only bash can start.
-    if 'bash' in assigned_ids:
-        assigned_ids.add('monitor')
+    # Implicit companions (monitor wherever bash is available) live in one
+    # place so runtime.py and prefetch.py cannot drift from this builder and
+    # leave the authorization guard blocking a tool the model is shown.
+    from backend.agent_runtime.tool_assignment import apply_implicit_tools
+    apply_implicit_tools(assigned_ids)
 
     if assigned_ids:
         seen_fn_names = {t['function']['name'] for t in tools if t.get('function', {}).get('name')}
@@ -1283,6 +1285,7 @@ def command_hint_from_content(content: str) -> str:
 # the actual delivery mode (see backend/agent_runtime/native_images.py) can
 # never disagree about whether a tool call is expected.
 IMAGE_DESCRIBE_HINT = "\nUse the `describe_image` tool to view and analyze this image."
+VIDEO_DESCRIBE_HINT = "\nUse the `describe_video` tool to view and analyze this video."
 
 
 def image_tool_hint(has_describe_image: bool = True,
@@ -1337,6 +1340,8 @@ def build_attachment_note(attachment_info: dict,
 
     if mime_type.startswith('image/'):
         note += image_tool_hint(has_describe_image, native_image)
+    if mime_type.startswith('video/') and has_describe_image:
+        note += VIDEO_DESCRIBE_HINT
     if mime_type.startswith('audio/') and audio_enabled:
         note += "\nUse the `transcribe_audio` tool to listen to this audio."
     return note

@@ -9,7 +9,7 @@
     <link rel="icon" type="image/png" href="{{ url_for('static', filename='favicon/favicon-16x16.png') }}?v=1" sizes="16x16">
     <link rel="apple-touch-icon" href="{{ url_for('static', filename='favicon/apple-touch-icon.png') }}?v=1" sizes="180x180">
     <link rel="manifest" href="{{ url_for('static', filename='favicon/site.webmanifest') }}?v=1">
-    <script src="{{ url_for('static', filename='js/theme-presets.js') }}?v=4"></script>
+    <script src="{{ url_for('static', filename='js/theme-presets.js') }}?v=5"></script>
     <script>
     // Anti-flash: apply theme mode + preset and the page background before first paint (synchronous, render-blocking).
     // Non-default presets re-tint the stylesheets once they have loaded (see static/js/theme-presets.js).
@@ -19,6 +19,8 @@
     <script src="{{ url_for('static', filename='js/ui-toggle.js') }}?v=1" defer></script>
     <script src="{{ url_for('static', filename='js/ev-toast.js') }}?v=1"></script>
     <script src="{{ url_for('static', filename='js/ev-combobox.js') }}?v=3"></script>
+    <script src="{{ url_for('static', filename='js/ai-logos.js') }}?v=1"></script>
+    <script src="{{ url_for('static', filename='js/ev-model-picker.js') }}?v=1"></script>
     <script src="{{ url_for('static', filename='js/ev-shortcuts.js') }}?v=1"></script>
     <!-- jQuery stays synchronous: inline body scripts call $() at parse time -->
     <script src="{{ url_for('static', filename='js/jquery-3.7.1.min.js') }}?v=1"></script>
@@ -56,7 +58,7 @@
         return html;
     }
     </script>
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=58">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=82">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/recap-prose.css') }}?v=1">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/hljs-chat.css') }}?v=1">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/patch-viewer.css') }}?v=1">
