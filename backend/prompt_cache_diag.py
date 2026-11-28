@@ -61,6 +61,19 @@ def _chain(parts: List[Tuple[str, Any]]) -> List[str]:
     return hashes
 
 
+def _text(value: Any) -> str:
+    return value if isinstance(value, str) else json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
+
+
+def _delta(old: str, new: str, width: int = 80) -> str:
+    """TEMP diag: snippet around the first differing character."""
+    i, limit = 0, min(len(old), len(new))
+    while i < limit and old[i] == new[i]:
+        i += 1
+    start = max(0, i - 40)
+    return "at=%d len %d->%d old=%r new=%r" % (i, len(old), len(new), old[start:i + width], new[start:i + width])
+
+
 def conversation_key(model: str, payload: Dict[str, Any]) -> str:
     from backend.llm_usage_events import current_usage_context
 
@@ -76,9 +89,10 @@ def diagnose(key: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     """Compare this request with the previous one of the same conversation."""
     parts = _parts(payload)
     hashes = _chain(parts)
+    texts = [_text(value) for _, value in parts]
     with _lock:
         previous = _conversations.get(key)
-        _conversations[key] = {"hashes": hashes, "labels": [label for label, _ in parts]}
+        _conversations[key] = {"hashes": hashes, "labels": [label for label, _ in parts], "texts": texts}
         _conversations.move_to_end(key)
         while len(_conversations) > _LIMIT:
             _conversations.popitem(last=False)
@@ -91,6 +105,7 @@ def diagnose(key: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         reused += 1
     reasons: List[str] = []
     changed = None
+    delta = None
     if reused < len(old):
         changed = parts[reused][0] if reused < len(parts) else previous["labels"][reused]
         if reused == 0:
@@ -99,7 +114,11 @@ def diagnose(key: str, payload: Dict[str, Any]) -> Dict[str, Any]:
             reasons.append("system_prompt_changed")
         else:
             reasons.append("history_rewritten")
-    return {"reasons": reasons, "reused_parts": reused, "previous_parts": len(old), "changed": changed}
+        old_texts = previous.get("texts") or []
+        if reused < len(parts) and reused < len(old_texts):
+            delta = _delta(old_texts[reused], texts[reused])
+    return {"reasons": reasons, "reused_parts": reused, "previous_parts": len(old), "changed": changed,
+            "delta": delta}
 
 
 def observe(provider: Optional[str], model: Optional[str], payload: Dict[str, Any],
@@ -117,7 +136,8 @@ def observe(provider: Optional[str], model: Optional[str], payload: Dict[str, An
                 % (provider or "?", key, result["prompt_tokens"], result["cached_tokens"], hit,
                    result["cache_write_tokens"], result["reused_parts"], result["previous_parts"],
                    ",".join(result["reasons"]) or "-",
-                   f" changed={result['changed']}" if result["changed"] else ""))
+                   f" changed={result['changed']}" if result["changed"] else "")
+                + (f" delta={result['delta']}" if result.get("delta") else ""))
         # A follow-up call whose prefix changed is the case worth seeing.
         if result["reasons"] and result["reasons"] != ["first_call"]:
             _logger.warning(line)

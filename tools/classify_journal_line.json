@@ -1,0 +1,22 @@
+{
+  "id": "classify_journal_line",
+  "name": "Classify Journal Line",
+  "description": "Classify one journal Log entry (with its sub-bullets) by meaning using the journal.log_classification Decision Profile.",
+  "function": {
+    "name": "classify_journal_line",
+    "description": "Classify one journal Log entry (bullet plus its sub-bullets) into: win, problem, penasaran, til, belajar, kerja_proyek, todo_terselip, or ragu. Call once per entry. On error, classify the entry manually.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "entry": {
+          "type": "string",
+          "description": "Full text of one Log entry including its sub-bullets."
+        }
+      },
+      "required": ["entry"]
+    }
+  },
+  "no_mock": true,
+  "created_at": "2026-11-16T00:00:00.000000",
+  "updated_at": "2026-11-16T00:00:00.000000"
+}
